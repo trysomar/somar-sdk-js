@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Somar SDK test page</title>
+  <style>
+    body { font-family: -apple-system, system-ui, sans-serif; max-width: 560px; margin: 48px auto; padding: 0 20px; }
+    button { display: block; margin: 8px 0; padding: 10px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #ccc; background: #fafafa; cursor: pointer; }
+    code { background: #f2f2f2; padding: 2px 5px; border-radius: 4px; }
+    #log { white-space: pre-wrap; font-size: 12px; color: #666; margin-top: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Somar SDK test page</h1>
+  <p>Build the SDK (<code>npm run build</code>), paste your project key below, then press buttons and watch events land in your workspace.</p>
+  <input id="key" placeholder="somar_pk_…" style="width: 100%; padding: 8px;" />
+  <button id="init">Initialize</button>
+  <button id="signup">capture("signup_completed")</button>
+  <button id="invite">capture("teammate_invited")</button>
+  <button id="identify">identify("user-42")</button>
+  <button id="error">throw an error</button>
+  <button id="flag">read flag "new-onboarding"</button>
+  <button id="flush">flush now</button>
+  <div id="log"></div>
+
+  <script src="../dist/index.global.js"></script>
+  <script>
+    const log = (line) => { document.getElementById("log").textContent += line + "\n"; };
+    const sdk = somar.somar || somar.default || somar;
+    document.getElementById("init").onclick = () => {
+      sdk.init({ apiKey: document.getElementById("key").value.trim() });
+      log("initialized (auto $pageview sent)");
+    };
+    document.getElementById("signup").onclick = () => { sdk.capture("signup_completed", { plan: "pro" }); log("signup_completed queued"); };
+    document.getElementById("invite").onclick = () => { sdk.capture("teammate_invited"); log("teammate_invited queued"); };
+    document.getElementById("identify").onclick = () => { sdk.identify("user-42", { name: "Test User" }); log("$identify queued"); };
+    document.getElementById("error").onclick = () => { setTimeout(() => { throw new Error("Test error from the example page"); }, 0); log("error thrown"); };
+    document.getElementById("flag").onclick = () => { log("flag: " + JSON.stringify(sdk.getFlag("new-onboarding") ?? "not loaded/unknown")); };
+    document.getElementById("flush").onclick = () => { sdk.flush().then(() => log("flushed")); };
+  </script>
+</body>
+</html>
