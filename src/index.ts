@@ -58,8 +58,11 @@ function readJSON(key: string): Props {
 }
 
 function isDoNotTrack(): boolean {
-  return typeof navigator !== "undefined" &&
-    (navigator.doNotTrack === "1" || (window as Window & { doNotTrack?: string }).doNotTrack === "1");
+  // Guard BOTH globals — SSR/Node imports have neither, and init must never
+  // throw on a server render.
+  if (typeof navigator !== "undefined" && navigator.doNotTrack === "1") return true;
+  return typeof window !== "undefined" &&
+    (window as Window & { doNotTrack?: string }).doNotTrack === "1";
 }
 
 function scrubURL(value: string | undefined): string | undefined {
@@ -301,14 +304,18 @@ export const somar = {
       this.page();
     }
     enqueue("$session_start", { ...attribution() });
-    window.addEventListener("pagehide", () => {
-      firePageleave(true);
-      enqueue("$session_end", { $duration_ms: performance.now() });
-    });
-    if (options.autocapture !== false) hookAutocapture();
-    if (options.webVitals !== false) hookWebVitals();
-    if (options.networkCapture !== false) hookNetwork();
-    hookScrollDepth();
+    // Browser-only hooks — a server/SSR import gets capture()/identify()
+    // without any of the DOM machinery, and must never throw.
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", () => {
+        firePageleave(true);
+        enqueue("$session_end", { $duration_ms: performance.now() });
+      });
+      if (options.autocapture !== false) hookAutocapture();
+      if (options.webVitals !== false) hookWebVitals();
+      if (options.networkCapture !== false) hookNetwork();
+      hookScrollDepth();
+    }
   },
 
   /** Name the current person. Anonymous history stitches to this id server-side. */
