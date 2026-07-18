@@ -209,7 +209,25 @@ function hookAutocapture(): void {
     const props = elementProps(event.target); if (props) enqueue("$autocapture_click", props);
   }, { capture: true });
   document.addEventListener("submit", (event) => {
-    const props = elementProps(event.target); if (props) enqueue("$autocapture_submit", props);
+    // A submit event's target is the FORM, which matches none of the selectors
+    // elementProps() looks for — so resolving it that way silently dropped
+    // every form submission, sign-ups included. Read the form directly.
+    const form = event.target instanceof Element
+      ? (event.target.closest("form") ?? event.target) : null;
+    if (!form) return;
+    const attrs = Array.from(form.attributes)
+      .filter((a) => a.name.startsWith("data-somar-"))
+      .reduce<Props>((out, a) => ({ ...out, [a.name.slice(11)]: a.value.slice(0, 200) }), {});
+    enqueue("$autocapture_submit", {
+      $element_tag: form.tagName.toLowerCase(),
+      $element_id: form.id || undefined,
+      $element_name: form.getAttribute("name") || undefined,
+      // The form's ACTION, scrubbed — never the values people typed. Read by
+      // property rather than `instanceof HTMLFormElement`, which isn't a
+      // global in every embedding (SSR shims, test environments).
+      $action: scrubURL((form as { action?: string }).action),
+      ...attrs,
+    });
   }, { capture: true });
 }
 

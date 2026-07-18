@@ -1,7 +1,7 @@
 {
   "name": "@somar/sdk",
   "version": "0.3.0",
-  "description": "Somar SDK for the web — send your product's events, sessions, errors, and feature-flag reads to your Somar workspace.",
+  "description": "Somar SDK for the web \u2014 send your product's events, sessions, errors, and feature-flag reads to your Somar workspace.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -14,10 +14,14 @@
       "require": "./dist/index.cjs"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs,iife --global-name somar --dts --clean",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "verify": "npm run build && node capture-verification.mjs",
+    "test": "npm run check && npm run verify"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
