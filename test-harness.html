@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Somar SDK — local test harness</title>
+  <!-- Loads the REAL built SDK from ./dist (no CDN / npm needed). -->
+  <script src="./dist/index.global.js"></script>
+  <style>
+    body { font: 15px -apple-system, system-ui, sans-serif; max-width: 620px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 20px; } input { width: 100%; padding: 10px; font: inherit; box-sizing: border-box; }
+    button { padding: 10px 16px; font: inherit; margin: 4px 6px 4px 0; cursor: pointer; border-radius: 8px; border: 1px solid #ccc; background: #fff; }
+    #log { background: #111; color: #6f6; padding: 12px; border-radius: 8px; height: 220px; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; margin-top: 16px; }
+    .row { margin: 14px 0; }
+  </style>
+</head>
+<body>
+  <h1>Somar SDK — local test harness</h1>
+  <div class="row">
+    <label>Your project key (Settings → Product SDK → copy the <code>somar_pk_…</code> key)</label>
+    <input id="key" placeholder="somar_pk_..." />
+    <button id="init">Initialise SDK</button>
+  </div>
+
+  <div class="row">
+    <button data-ev="page_viewed">page_viewed</button>
+    <button data-ev="button_clicked">button_clicked</button>
+    <button data-ev="signup_completed">signup_completed</button>
+    <button id="identify">identify user</button>
+    <button id="purchase">purchase ($49 revenue)</button>
+    <button id="error">throw error</button>
+    <button id="flush">flush now</button>
+  </div>
+
+  <div id="log">Not initialised yet.</div>
+
+  <script>
+    // The IIFE global is `somar`; the API sits on `somar.somar` (matches the
+    // snippet the app shows). Point host at the LIVE ingest function.
+    const api = window.somar.somar;
+    const HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
+    const log = (m) => { const el = document.getElementById("log");
+      el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent; };
+
+    document.getElementById("init").onclick = () => {
+      const apiKey = document.getElementById("key").value.trim();
+      if (!apiKey.startsWith("somar_pk_")) return log("✗ key must start with somar_pk_");
+      // flushAt:1 so every click sends immediately — easy to watch in real time.
+      api.init({ apiKey, host: HOST, flushAt: 1, autoPageviews: true, autoErrors: true });
+      log("✓ initialised — auto pageview sent. Now click events.");
+    };
+    document.querySelectorAll("button[data-ev]").forEach((b) =>
+      b.onclick = () => { api.capture(b.dataset.ev, { source: "test-harness" }); log("→ " + b.dataset.ev); });
+    document.getElementById("identify").onclick = () => {
+      api.identify("test-user-1", { email: "tester@example.com", plan: "builder" });
+      log("→ identify test-user-1");
+    };
+    document.getElementById("purchase").onclick = () => {
+      api.capture("purchase", { $revenue: 49, currency: "USD", product_id: "builder_monthly" });
+      log("→ purchase $49 (revenue event)");
+    };
+    document.getElementById("error").onclick = () => {
+      try { null.f(); } catch (e) { api.captureError(e); log("→ $error captured"); }
+    };
+    document.getElementById("flush").onclick = () => { api.flush(); log("… flushed"); };
+  </script>
+</body>
+</html>

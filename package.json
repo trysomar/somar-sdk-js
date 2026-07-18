@@ -1,6 +1,6 @@
 {
   "name": "@somar/sdk",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Somar SDK for the web — send your product's events, sessions, errors, and feature-flag reads to your Somar workspace.",
   "license": "MIT",
   "type": "module",

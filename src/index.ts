@@ -31,6 +31,12 @@ interface InitOptions {
   autoPageviews?: boolean;
   /** Capture window errors and unhandled rejections as $error. Default true. */
   autoErrors?: boolean;
+  /** Capture privacy-safe clicks and form submissions. Default true. */
+  autocapture?: boolean;
+  /** Send Core Web Vitals when the browser supports them. Default true. */
+  webVitals?: boolean;
+  /** Honour the browser Do Not Track preference. Default true. */
+  respectDoNotTrack?: boolean;
 }
 
 interface FlagValue { enabled: boolean; payload: unknown }
@@ -41,28 +47,99 @@ let flags: Record<string, FlagValue> = {};
 let flagsLoaded = false;
 const flagsLoadedCallbacks: Array<(flags: Record<string, FlagValue>) => void> = [];
 const flagExposuresSent = new Set<string>();
+const breadcrumbs: Array<{ name: string; at: string }> = [];
+const superProperties: Props = readJSON("super_properties");
+let optedOut = storageGet("opted_out") === "1";
+
+function readJSON(key: string): Props {
+  try { return JSON.parse(storageGet(key) ?? "{}") as Props; } catch { return {}; }
+}
+
+function isDoNotTrack(): boolean {
+  return typeof navigator !== "undefined" &&
+    (navigator.doNotTrack === "1" || (window as Window & { doNotTrack?: string }).doNotTrack === "1");
+}
+
+function scrubURL(value: string | undefined): string | undefined {
+  if (!value) return value;
+  try {
+    const url = new URL(value, typeof window === "undefined" ? undefined : window.location.origin);
+    // Query values routinely contain emails, tokens and identifiers. Keep only
+    // known attribution ids; all other values are intentionally dropped.
+    const kept = new URLSearchParams();
+    for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "ttclid", "msclkid"]) {
+      const v = url.searchParams.get(key);
+      if (v) kept.set(key, v.slice(0, 200));
+    }
+    const query = kept.toString();
+    return `${url.origin}${url.pathname}${query ? `?${query}` : ""}`;
+  } catch { return value.split("?")[0]; }
+}
+
+function userAgentContext(): Props {
+  if (typeof navigator === "undefined") return {};
+  const ua = navigator.userAgent;
+  const browser = /(edg|opr|chrome|safari|firefox)\/([\d.]+)/i.exec(ua);
+  const os = /(windows nt|android|iphone os|cpu (?:iphone )?os|mac os x)\s*([\d_.]*)/i.exec(ua);
+  const mobile = /mobile|android|iphone|ipod/i.test(ua);
+  const tablet = /ipad|tablet/i.test(ua);
+  const connection = navigator as Navigator & { connection?: { effectiveType?: string } };
+  return {
+    $browser: browser?.[1]?.toLowerCase(), $browser_version: browser?.[2],
+    $os: os?.[1]?.replace(/\s+/g, " "), $os_version: os?.[2]?.replace(/_/g, "."),
+    $device_type: tablet ? "tablet" : mobile ? "mobile" : "desktop",
+    $locale: navigator.language, $language: navigator.language,
+    $timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    $network: connection.connection?.effectiveType,
+    $dark_mode: typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches,
+  };
+}
+
+function attribution(): Props {
+  if (typeof window === "undefined") return {};
+  const params = new URLSearchParams(window.location.search);
+  const current: Props = { $landing_page: scrubURL(window.location.href), $referring_domain: (() => {
+    try { return document.referrer ? new URL(document.referrer).hostname : undefined; } catch { return undefined; }
+  })() };
+  for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid", "ttclid", "msclkid"]) {
+    const v = params.get(key); if (v) current[`$${key}`] = v.slice(0, 200);
+  }
+  const first = readJSON("first_touch");
+  if (Object.keys(first).length === 0 && Object.keys(current).some((key) => key.startsWith("$utm_") || key === "$gclid")) {
+    storageSet("first_touch", JSON.stringify(current));
+  }
+  storageSet("last_touch", JSON.stringify(current));
+  return { ...current, ...Object.fromEntries(Object.entries(readJSON("first_touch")).map(([k, v]) => [`$first_touch_${k.slice(1)}`, v])), ...Object.fromEntries(Object.entries(current).map(([k, v]) => [`$last_touch_${k.slice(1)}`, v])) };
+}
 
 function context(): Props {
   if (typeof window === "undefined") return { $lib: "somar-js" };
   return {
     $lib: "somar-js",
-    $current_url: window.location?.href,
-    $referrer: document.referrer || undefined,
+    $lib_version: "0.3.0",
+    $current_url: scrubURL(window.location?.href),
+    $path: window.location?.pathname,
+    $referrer: scrubURL(document.referrer || undefined),
     $screen_width: window.screen?.width,
     $screen_height: window.screen?.height,
-    $user_agent: navigator.userAgent,
+    $viewport_width: window.innerWidth,
+    $viewport_height: window.innerHeight,
+    $orientation: window.innerWidth >= window.innerHeight ? "landscape" : "portrait",
+    ...userAgentContext(), ...attribution(),
   };
 }
 
 function enqueue(name: string, props: Props = {}): void {
-  if (!config || !queue) return;
+  if (!config || !queue || optedOut) return;
+  breadcrumbs.push({ name, at: new Date().toISOString() });
+  if (breadcrumbs.length > 20) breadcrumbs.shift();
   queue.add({
     event_id: uuid(),
     name,
     distinct_id: distinctID(),
     session_id: sessionID(),
     ts: new Date().toISOString(),
-    props,
+    props: { ...superProperties, ...props },
     context: context(),
   });
 }
@@ -111,9 +188,71 @@ function hookErrors(): void {
   });
 }
 
+function hookAutocapture(): void {
+  if (typeof document === "undefined") return;
+  const elementProps = (target: EventTarget | null): Props | null => {
+    const element = target instanceof Element ? target.closest("a,button,input,select,textarea,[data-somar]") : null;
+    if (!element) return null;
+    const href = element instanceof HTMLAnchorElement ? scrubURL(element.href) : undefined;
+    const attrs = Array.from(element.attributes)
+      .filter((a) => a.name.startsWith("data-somar-"))
+      .reduce<Props>((out, a) => ({ ...out, [a.name.slice(11)]: a.value.slice(0, 200) }), {});
+    return { $element_tag: element.tagName.toLowerCase(), $element_id: element.id || undefined,
+      $element_name: element.getAttribute("name") || undefined, $href: href, ...attrs };
+  };
+  document.addEventListener("click", (event) => {
+    const props = elementProps(event.target); if (props) enqueue("$autocapture_click", props);
+  }, { capture: true });
+  document.addEventListener("submit", (event) => {
+    const props = elementProps(event.target); if (props) enqueue("$autocapture_submit", props);
+  }, { capture: true });
+}
+
+// ── Page engagement (§7: scroll_depth_max, time_on_page, is_exit) ────────────
+// One record per viewed page, sent when the person leaves it — either by
+// navigating (History API) or by the page hiding. Depth is a percentage of
+// the document actually scrolled past.
+
+let pageEnteredAt = typeof performance !== "undefined" ? performance.now() : 0;
+let maxScrollDepth = 0;
+let currentPagePath: string | undefined;
+
+function hookScrollDepth(): void {
+  if (typeof window === "undefined") return;
+  const measure = () => {
+    const doc = document.documentElement;
+    const total = Math.max(doc.scrollHeight, 1);
+    const seen = Math.min(window.scrollY + window.innerHeight, total);
+    maxScrollDepth = Math.max(maxScrollDepth, Math.round((seen / total) * 100));
+  };
+  window.addEventListener("scroll", measure, { passive: true });
+  measure();
+}
+
+function firePageleave(isExit: boolean): void {
+  if (currentPagePath === undefined) return;
+  enqueue("$pageleave", {
+    $path: currentPagePath,
+    $scroll_depth_max: maxScrollDepth,
+    $time_on_page_ms: Math.round((typeof performance !== "undefined" ? performance.now() : 0) - pageEnteredAt),
+    $is_exit: isExit,
+  });
+  currentPagePath = undefined;
+}
+
+function hookWebVitals(): void {
+  if (typeof PerformanceObserver === "undefined") return;
+  const emit = (name: string, value: number) => enqueue("$web_vitals", { $metric: name, $value: value });
+  try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("LCP", e.startTime))).observe({ type: "largest-contentful-paint", buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
+  try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("INP", e.duration))).observe({ type: "event", buffered: true, durationThreshold: 40 } as PerformanceObserverInit); } catch { /* unsupported */ }
+  try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("CLS", (e as PerformanceEntry & { value?: number }).value ?? 0))).observe({ type: "layout-shift", buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
+  for (const entry of performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]) emit("TTFB", entry.responseStart - entry.requestStart);
+}
+
 export const somar = {
   init(options: InitOptions): void {
     if (config) return;                       // second init is a no-op
+    optedOut = options.respectDoNotTrack !== false && isDoNotTrack();
     config = {
       apiKey: options.apiKey,
       host: (options.host ?? DEFAULT_HOST).replace(/\/$/, ""),
@@ -122,12 +261,21 @@ export const somar = {
       autoPageviews: options.autoPageviews ?? true,
     };
     queue = new EventQueue(config);
+    if (optedOut) return;
     void loadFlags();
     if (options.autoErrors ?? true) hookErrors();
     if (config.autoPageviews && typeof window !== "undefined") {
       hookHistory();
       this.page();
     }
+    enqueue("$session_start", { ...attribution() });
+    window.addEventListener("pagehide", () => {
+      firePageleave(true);
+      enqueue("$session_end", { $duration_ms: performance.now() });
+    });
+    if (options.autocapture !== false) hookAutocapture();
+    if (options.webVitals !== false) hookWebVitals();
+    hookScrollDepth();
   },
 
   /** Name the current person. Anonymous history stitches to this id server-side. */
@@ -140,6 +288,25 @@ export const somar = {
     enqueue(name, props);
   },
 
+  /** Persistent, privacy-safe properties merged into subsequent events. */
+  register(props: Props): void {
+    Object.assign(superProperties, props); storageSet("super_properties", JSON.stringify(superProperties));
+  },
+
+  unregister(keys: string[]): void {
+    for (const key of keys) delete superProperties[key];
+    storageSet("super_properties", JSON.stringify(superProperties));
+  },
+
+  /** First-class revenue event used to derive MRR, ARR and refund metrics. */
+  captureRevenue(amount: number, props: Props = {}): void {
+    this.capture("purchase", { $revenue: amount, currency: "USD", ...props });
+  },
+
+  setConsent(consent: Props): void { this.register({ $consent: consent, $opt_out: false }); },
+  optOut(): void { optedOut = true; storageSet("opted_out", "1"); },
+  optIn(): void { optedOut = false; storageRemove("opted_out"); enqueue("$consent", { $opt_out: false }); },
+
   /** Alias for teams coming from track()-style SDKs. */
   track(name: string, props: Props = {}): void {
     this.capture(name, props);
@@ -147,11 +314,20 @@ export const somar = {
 
   /** A page view (sent automatically unless autoPageviews is off). */
   page(props: Props = {}): void {
+    // Close out the previous page first so every view gets an engagement
+    // record ($pageleave: scroll depth, time on page) when it ends.
+    const previous = currentPagePath;
+    firePageleave(false);
     enqueue("$pageview", {
-      $current_url: typeof window !== "undefined" ? window.location?.href : undefined,
+      $current_url: typeof window !== "undefined" ? scrubURL(window.location?.href) : undefined,
       $title: typeof document !== "undefined" ? document.title : undefined,
+      $prev_page: previous,
+      $is_entry: previous === undefined,
       ...props,
     });
+    currentPagePath = typeof window !== "undefined" ? window.location?.pathname : undefined;
+    pageEnteredAt = typeof performance !== "undefined" ? performance.now() : 0;
+    maxScrollDepth = 0;
   },
 
   /** Attach the person to a company/team/organisation. */
@@ -167,6 +343,7 @@ export const somar = {
       $message: err.message,
       $stack: (err.stack ?? "").slice(0, 8000),
       $fingerprint: `${err.name}:${err.message}:${topFrame}`.slice(0, 500),
+      $breadcrumbs: breadcrumbs.slice(-20),
     });
   },
 
