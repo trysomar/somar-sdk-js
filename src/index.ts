@@ -35,6 +35,8 @@ interface InitOptions {
   autocapture?: boolean;
   /** Send Core Web Vitals when the browser supports them. Default true. */
   webVitals?: boolean;
+  /** Capture fetch() timing/status as $api_request events. Default true. */
+  networkCapture?: boolean;
   /** Honour the browser Do Not Track preference. Default true. */
   respectDoNotTrack?: boolean;
 }
@@ -208,6 +210,36 @@ function hookAutocapture(): void {
   }, { capture: true });
 }
 
+// ── Network performance ──────────────────────────────────────────────────────
+// Every fetch() becomes an $api_request with endpoint (scrubbed), method,
+// status and duration — the behaviour behind API-latency and network-error
+// metrics. The SDK's own ingest/flags traffic is never instrumented.
+
+function hookNetwork(): void {
+  if (typeof window === "undefined" || typeof window.fetch !== "function") return;
+  const original = window.fetch.bind(window);
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (config && url.startsWith(config.host)) return original(input, init);
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const started = performance.now();
+    try {
+      const res = await original(input, init);
+      enqueue("$api_request", {
+        $endpoint: scrubURL(url), $method: method, $status: res.status,
+        $duration_ms: Math.round(performance.now() - started), $is_error: res.status >= 400,
+      });
+      return res;
+    } catch (err) {
+      enqueue("$api_request", {
+        $endpoint: scrubURL(url), $method: method, $status: 0,
+        $duration_ms: Math.round(performance.now() - started), $is_error: true,
+      });
+      throw err;
+    }
+  };
+}
+
 // ── Page engagement (§7: scroll_depth_max, time_on_page, is_exit) ────────────
 // One record per viewed page, sent when the person leaves it — either by
 // navigating (History API) or by the page hiding. Depth is a percentage of
@@ -275,6 +307,7 @@ export const somar = {
     });
     if (options.autocapture !== false) hookAutocapture();
     if (options.webVitals !== false) hookWebVitals();
+    if (options.networkCapture !== false) hookNetwork();
     hookScrollDepth();
   },
 
@@ -330,9 +363,12 @@ export const somar = {
     maxScrollDepth = 0;
   },
 
-  /** Attach the person to a company/team/organisation. */
+  /** Attach the person to a company/team/organisation. Subsequent events carry
+   *  the membership as a $groups super property, powering account analytics. */
   group(type: string, key: string, props: Props = {}): void {
     enqueue("$group", { $group_type: type, $group_key: key, $set: props });
+    const existing = (superProperties.$groups ?? {}) as Record<string, string>;
+    this.register({ $groups: { ...existing, [type]: key } });
   },
 
   /** Record an error by hand (window errors are captured automatically). */
