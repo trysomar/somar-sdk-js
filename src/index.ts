@@ -19,8 +19,16 @@ import {
   storageSet,
   uuid,
 } from "./internal";
+import { CONTRACT, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
+
+export { CONTRACT } from "./contract";
 
 const DEFAULT_HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
+
+// Injected by the build (tsup --define) from package.json — never maintained
+// by hand; a hardcoded copy here once drifted from the released version.
+declare const __SOMAR_VERSION__: string | undefined;
+const LIB_VERSION = typeof __SOMAR_VERSION__ === "string" ? __SOMAR_VERSION__ : "0.0.0-dev";
 
 interface InitOptions {
   apiKey: string;
@@ -118,10 +126,10 @@ function attribution(): Props {
 }
 
 function context(): Props {
-  if (typeof window === "undefined") return { $lib: "somar-js" };
+  if (typeof window === "undefined") return { $lib: "somar-js", $lib_version: LIB_VERSION };
   return {
     $lib: "somar-js",
-    $lib_version: "0.3.0",
+    $lib_version: LIB_VERSION,
     $current_url: scrubURL(window.location?.href),
     $path: window.location?.pathname,
     $referrer: scrubURL(document.referrer || undefined),
@@ -132,6 +140,14 @@ function context(): Props {
     $orientation: window.innerWidth >= window.innerHeight ? "landscape" : "portrait",
     ...userAgentContext(), ...attribution(),
   };
+}
+
+// Internal register: SDK-owned super properties ($groups, $consent…) bypass
+// the public sanitiser, which exists to keep CUSTOMER keys out of the
+// $ namespace, not the SDK's own.
+function registerInternal(props: Props): void {
+  Object.assign(superProperties, props);
+  storageSet("super_properties", JSON.stringify(superProperties));
 }
 
 function enqueue(name: string, props: Props = {}): void {
@@ -338,17 +354,29 @@ export const somar = {
 
   /** Name the current person. Anonymous history stitches to this id server-side. */
   identify(userID: string, props: Props = {}): void {
-    enqueue("$identify", { $user_id: userID, $set: props });
+    enqueue("$identify", { $user_id: userID, $set: sanitiseProps(props) });
   },
 
   /** Record something the person did. */
   capture(name: string, props: Props = {}): void {
-    enqueue(name, props);
+    // Contract §3/§4: the $ namespace is platform-only, and a name must
+    // survive normalisation. Both misuses drop the event with a one-time
+    // warning — they can never silently become a platform event.
+    if (String(name).startsWith("$")) {
+      warnOnce(`event:${name}`, `"${name}" was not sent — $-prefixed event names are reserved for Somar (see event-contract.md §3).`);
+      return;
+    }
+    const normalised = normaliseEventName(name);
+    if (normalised === "") {
+      warnOnce("event:empty", "capture() was called with an empty event name — nothing was sent.");
+      return;
+    }
+    enqueue(normalised, sanitiseProps(props));
   },
 
   /** Persistent, privacy-safe properties merged into subsequent events. */
   register(props: Props): void {
-    Object.assign(superProperties, props); storageSet("super_properties", JSON.stringify(superProperties));
+    registerInternal(sanitiseProps(props));
   },
 
   unregister(keys: string[]): void {
@@ -358,10 +386,12 @@ export const somar = {
 
   /** First-class revenue event used to derive MRR, ARR and refund metrics. */
   captureRevenue(amount: number, props: Props = {}): void {
-    this.capture("purchase", { $revenue: amount, currency: "USD", ...props });
+    // $revenue is added AFTER sanitisation so a props key can never spoof it;
+    // currency/plan are grandfathered unprefixed keys (event-contract.md §4).
+    enqueue("purchase", { currency: "USD", ...sanitiseProps(props), $revenue: amount });
   },
 
-  setConsent(consent: Props): void { this.register({ $consent: consent, $opt_out: false }); },
+  setConsent(consent: Props): void { registerInternal({ $consent: consent, $opt_out: false }); },
   optOut(): void { optedOut = true; storageSet("opted_out", "1"); },
   optIn(): void { optedOut = false; storageRemove("opted_out"); enqueue("$consent", { $opt_out: false }); },
 
@@ -381,7 +411,7 @@ export const somar = {
       $title: typeof document !== "undefined" ? document.title : undefined,
       $prev_page: previous,
       $is_entry: previous === undefined,
-      ...props,
+      ...sanitiseProps(props),
     });
     currentPagePath = typeof window !== "undefined" ? window.location?.pathname : undefined;
     pageEnteredAt = typeof performance !== "undefined" ? performance.now() : 0;
@@ -391,9 +421,9 @@ export const somar = {
   /** Attach the person to a company/team/organisation. Subsequent events carry
    *  the membership as a $groups super property, powering account analytics. */
   group(type: string, key: string, props: Props = {}): void {
-    enqueue("$group", { $group_type: type, $group_key: key, $set: props });
+    enqueue("$group", { $group_type: type, $group_key: key, $set: sanitiseProps(props) });
     const existing = (superProperties.$groups ?? {}) as Record<string, string>;
-    this.register({ $groups: { ...existing, [type]: key } });
+    registerInternal({ $groups: { ...existing, [type]: key } });
   },
 
   /** Record an error by hand (window errors are captured automatically). */
@@ -433,11 +463,16 @@ export const somar = {
     return queue?.flush() ?? Promise.resolve();
   },
 
-  /** Forget this browser's identity — call on logout. */
+  /** Forget this browser's identity — call on logout. Contract §8: rotates
+   *  distinct_id and session, clears super properties and flags; the opt-out
+   *  preference and queued events survive (privacy choices belong to the
+   *  device, queued events to the person who generated them). */
   reset(): void {
     storageRemove("distinct_id");
     storageRemove("session");
     storageRemove("flags");
+    storageRemove("super_properties");
+    for (const key of Object.keys(superProperties)) delete superProperties[key];
     flagExposuresSent.clear();
     flags = {};
   },

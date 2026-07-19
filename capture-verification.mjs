@@ -166,6 +166,76 @@ const leave = byName("$pageleave");
 check("scroll depth recorded", leave?.props?.$scroll_depth_max !== undefined);
 check("time on page recorded", leave?.props?.$time_on_page_ms !== undefined);
 
+// ── The event contract (docs/event-contract.md) ─────────────────────────────
+// Drive the misuse paths and the reset/opt-out semantics, then assert the SDK
+// enforced the contract — and that its vendored constants still match the
+// canonical docs/event-contract.json.
+const beforeResetDistinct = sample?.distinct_id;
+somar.capture("$forged_event", { evil: true });          // reserved name → dropped
+somar.capture("  Weird   Name  ");                 // messy name → normalised
+let nest = "bottom";
+for (let i = 0; i < 8; i++) nest = { d: nest };
+somar.capture("contract_probe", {
+  $user_id: "forged", ok: "yes", blob: "x".repeat(9000), deep: nest,
+});
+somar.register({ tier: "gold", $groups: { evil: "corp" } });  // $ key → stripped
+somar.capture("after_register");
+somar.reset();                                                // logout
+somar.capture("after_reset");
+somar.optOut();
+somar.reset();                                                // reset must KEEP opt-out
+somar.capture("suppressed_after_optout");
+await somar.flush();
+await new Promise((r) => setTimeout(r, 250));
+somar.optIn();
+
+console.log("\nEvent contract");
+const allNames = received.map((e) => e.name);
+const probe = byName("contract_probe");
+check("$-named capture() is dropped, not sent", !allNames.includes("$forged_event"));
+check("messy event name normalised to 'Weird Name'", allNames.includes("Weird Name"),
+      `names seen: ${[...new Set(allNames)].join(", ")}`);
+check("reserved $ prop stripped from capture props", probe?.props?.$user_id === undefined);
+check("plain props survive sanitisation", probe?.props?.ok === "yes");
+check("8KB string cap applied", probe?.props?.blob?.length === 8192);
+check("nesting cut at depth 6",
+      probe?.props?.deep?.d?.d?.d?.d?.d === "[somar:truncated]",
+      JSON.stringify(probe?.props?.deep).slice(0, 120));
+const afterRegister = byName("after_register");
+check("register() keeps plain keys", afterRegister?.props?.tier === "gold");
+check("register() strips $ keys ($groups not forgeable)",
+      afterRegister?.props?.$groups?.evil === undefined &&
+      afterRegister?.props?.$groups?.company === "acme");
+const afterReset = byName("after_reset");
+check("reset() clears super properties", afterReset?.props?.tier === undefined);
+check("reset() rotates distinct_id",
+      !!afterReset?.distinct_id && afterReset.distinct_id !== beforeResetDistinct);
+check("opt-out survives reset()", !allNames.includes("suppressed_after_optout"));
+
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+check("$lib_version is the package version (build-injected)",
+      sample?.context?.$lib_version === pkg.version,
+      `context says ${sample?.context?.$lib_version}, package.json says ${pkg.version}`);
+
+// Vendored constants must equal the canonical contract. The docs live at the
+// monorepo root; a standalone checkout of just the SDK skips (and says so).
+const sortKeys = (v) => Array.isArray(v) ? v.map(sortKeys)
+  : v && typeof v === "object"
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]))
+    : v;
+try {
+  const canonical = JSON.parse(
+    readFileSync(new URL("../docs/event-contract.json", import.meta.url), "utf8"));
+  const { CONTRACT } = await import("./dist/index.js");
+  check("CONTRACT matches docs/event-contract.json",
+        JSON.stringify(sortKeys(CONTRACT)) === JSON.stringify(sortKeys(canonical.enforced)),
+        "vendored constants drifted from the canonical contract");
+} catch (e) {
+  if (e?.code === "ENOENT") {
+    console.log("  - contract parity skipped (standalone checkout, no ../docs)");
+  } else { check("CONTRACT matches docs/event-contract.json", false, String(e)); }
+}
+
 server.close();
 window.close();
 

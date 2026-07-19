@@ -18,7 +18,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs,iife --global-name somar --dts --clean",
+    "build": "tsup",
     "check": "tsc --noEmit",
     "verify": "npm run build && node capture-verification.mjs",
     "test": "npm run check && npm run verify"
