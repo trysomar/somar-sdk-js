@@ -358,6 +358,10 @@ function hookWebVitals(): void {
   try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("LCP", e.startTime))).observe({ type: "largest-contentful-paint", buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
   try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("INP", e.duration))).observe({ type: "event", buffered: true, durationThreshold: 40 } as PerformanceObserverInit); } catch { /* unsupported */ }
   try { new PerformanceObserver((list) => list.getEntries().forEach((e) => emit("CLS", (e as PerformanceEntry & { value?: number }).value ?? 0))).observe({ type: "layout-shift", buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
+  // FCP: sdk.performance.fcp is defined in every workspace and filtered for by
+  // the rollup, so without this the metric exists and can never fill — a tile
+  // that is permanently empty by construction.
+  try { new PerformanceObserver((list) => list.getEntries().forEach((e) => { if (e.name === "first-contentful-paint") emit("FCP", e.startTime); })).observe({ type: "paint", buffered: true } as PerformanceObserverInit); } catch { /* unsupported */ }
   for (const entry of performance.getEntriesByType("navigation") as PerformanceNavigationTiming[]) emit("TTFB", entry.responseStart - entry.requestStart);
 }
 
