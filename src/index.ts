@@ -12,16 +12,20 @@ import {
   Config,
   EventQueue,
   Props,
+  SomarEvent,
+  debugLog,
   distinctID,
+  setDebug,
   sessionID,
   storageGet,
   storageRemove,
   storageSet,
   uuid,
 } from "./internal";
-import { CONTRACT, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
+import { CONTRACT, maskProps, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
 
 export { CONTRACT } from "./contract";
+export type { SomarEvent, Props } from "./internal";
 
 const DEFAULT_HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
 
@@ -39,8 +43,22 @@ interface InitOptions {
   autoPageviews?: boolean;
   /** Capture window errors and unhandled rejections as $error. Default true. */
   autoErrors?: boolean;
-  /** Capture privacy-safe clicks and form submissions. Default true. */
+  /** Capture privacy-safe clicks and form submissions.
+   *  **Default false — autocapture is opt-in.** Everything else here records
+   *  behaviour you asked for by calling capture(); autocapture records
+   *  interactions you did not name, so it is a choice you make explicitly. */
   autocapture?: boolean;
+  /** Log everything the SDK swallows. Off by default; the only channel
+   *  through which the SDK reports its own failures. */
+  debug?: boolean;
+  /** Property keys to redact anywhere in props/context, case-insensitive.
+   *  Applied before `before_send`, so masking cannot be undone by a hook. */
+  mask?: string[];
+  /** Last look at every event before it is queued. Return the event (mutated
+   *  or not) to send it, or `null` to drop it. Runs after masking.
+   *  If the hook throws, the event is DROPPED — a redaction hook that failed
+   *  must not fall through to sending the unredacted event. */
+  before_send?: (event: SomarEvent) => SomarEvent | null | undefined;
   /** Send Core Web Vitals when the browser supports them. Default true. */
   webVitals?: boolean;
   /** Capture fetch() timing/status as $api_request events. Default true. */
@@ -53,6 +71,8 @@ interface FlagValue { enabled: boolean; payload: unknown }
 
 let config: Config | null = null;
 let queue: EventQueue | null = null;
+let masked: string[] = [];
+let beforeSend: ((event: SomarEvent) => SomarEvent | null | undefined) | null = null;
 let flags: Record<string, FlagValue> = {};
 let flagsLoaded = false;
 const flagsLoadedCallbacks: Array<(flags: Record<string, FlagValue>) => void> = [];
@@ -154,7 +174,8 @@ function enqueue(name: string, props: Props = {}): void {
   if (!config || !queue || optedOut) return;
   breadcrumbs.push({ name, at: new Date().toISOString() });
   if (breadcrumbs.length > 20) breadcrumbs.shift();
-  queue.add({
+
+  let event: SomarEvent = {
     event_id: uuid(),
     name,
     distinct_id: distinctID(),
@@ -162,7 +183,29 @@ function enqueue(name: string, props: Props = {}): void {
     ts: new Date().toISOString(),
     props: { ...superProperties, ...props },
     context: context(),
-  });
+  };
+
+  // Masking first, so a before_send hook cannot accidentally re-expose a
+  // field the customer asked to be redacted.
+  if (masked.length > 0) {
+    event.props = maskProps(event.props, masked) as Props;
+    event.context = maskProps(event.context, masked) as Props;
+  }
+
+  if (beforeSend) {
+    try {
+      const result = beforeSend(event);
+      if (!result) { debugLog(`before_send dropped "${name}"`); return; }
+      event = result;
+    } catch (err) {
+      // Fail CLOSED: a hook exists to redact or veto. If it broke we do not
+      // know whether this event was safe to send, so we don't send it.
+      debugLog(`before_send threw for "${name}" — event dropped`, err);
+      return;
+    }
+  }
+
+  queue.add(event);
 }
 
 async function loadFlags(): Promise<void> {
@@ -321,6 +364,9 @@ function hookWebVitals(): void {
 export const somar = {
   init(options: InitOptions): void {
     if (config) return;                       // second init is a no-op
+    setDebug(options.debug === true);
+    masked = Array.isArray(options.mask) ? options.mask.filter((k) => typeof k === "string") : [];
+    beforeSend = typeof options.before_send === "function" ? options.before_send : null;
     optedOut = options.respectDoNotTrack !== false && isDoNotTrack();
     config = {
       apiKey: options.apiKey,
@@ -345,7 +391,9 @@ export const somar = {
         firePageleave(true);
         enqueue("$session_end", { $duration_ms: performance.now() });
       });
-      if (options.autocapture !== false) hookAutocapture();
+      // Opt-in, not opt-out: autocapture records interactions the customer
+      // never named, so it starts off and is switched on deliberately.
+      if (options.autocapture === true) hookAutocapture();
       if (options.webVitals !== false) hookWebVitals();
       if (options.networkCapture !== false) hookNetwork();
       hookScrollDepth();

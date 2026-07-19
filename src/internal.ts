@@ -2,7 +2,23 @@
 
 export type Props = Record<string, unknown>;
 
-export interface QueuedEvent {
+// ── Debug ────────────────────────────────────────────────────────────────────
+// The SDK swallows every error by design — analytics must never break the host
+// app. Swallowing SILENTLY, though, makes integration problems invisible. The
+// debug flag is the seam: off (default) nothing is logged; on, every swallowed
+// failure is reported. It is the ONLY channel through which the SDK surfaces
+// its own errors. Lives here because everything imports internal and nothing
+// internal imports back — no cycle.
+let debugEnabled = false;
+export function setDebug(on: boolean): void { debugEnabled = on; }
+export function debugLog(...parts: unknown[]): void {
+  if (!debugEnabled) return;
+  try { console.warn("[somar]", ...parts); } catch { /* no console */ }
+}
+
+/** One event exactly as it goes on the wire — the shape a `before_send` hook
+ *  receives and may modify. See docs/event-contract.md §1. */
+export interface SomarEvent {
   event_id: string;
   name: string;
   distinct_id: string;
@@ -11,6 +27,9 @@ export interface QueuedEvent {
   props: Props;
   context: Props;
 }
+
+/** @deprecated Use `SomarEvent`. Kept so existing type imports still resolve. */
+export type QueuedEvent = SomarEvent;
 
 export interface Config {
   apiKey: string;
@@ -45,17 +64,20 @@ async function maybeGzip(payload: string):
       data,
       headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
     };
-  } catch {
+  } catch (e) {
+    debugLog("gzip unavailable, sending uncompressed", e);
     return plain;
   }
 }
 
 export function storageGet(key: string): string | null {
-  try { return localStorage.getItem(STORAGE_PREFIX + key); } catch { return null; }
+  try { return localStorage.getItem(STORAGE_PREFIX + key); }
+  catch (e) { debugLog("storage read failed", e); return null; }
 }
 
 export function storageSet(key: string, value: string): void {
-  try { localStorage.setItem(STORAGE_PREFIX + key, value); } catch { /* private mode */ }
+  try { localStorage.setItem(STORAGE_PREFIX + key, value); }
+  catch (e) { debugLog("storage write failed (private mode or quota)", e); }
 }
 
 export function storageRemove(key: string): void {
@@ -214,7 +236,8 @@ export class EventQueue {
       // verdict, forever, while newer events queue behind it.
       if (res.status >= 400 && res.status < 500) return { kind: "drop" };
       return { kind: "retry" };                    // 5xx: ours to fix, keep them
-    } catch {
+    } catch (e) {
+      debugLog("send failed, will retry", e);
       return { kind: "retry" };                    // offline
     }
   }

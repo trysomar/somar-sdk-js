@@ -29,7 +29,8 @@
     const log = (line) => { document.getElementById("log").textContent += line + "\n"; };
     const sdk = somar.somar || somar.default || somar;
     document.getElementById("init").onclick = () => {
-      sdk.init({ apiKey: document.getElementById("key").value.trim() });
+      sdk.init({ apiKey: document.getElementById("key").value.trim(),
+                 autocapture: true });   // opt-in since 0.4.0
       log("initialized (auto $pageview sent)");
     };
     document.getElementById("signup").onclick = () => { sdk.capture("signup_completed", { plan: "pro" }); log("signup_completed queued"); };

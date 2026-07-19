@@ -1,6 +1,6 @@
 {
   "name": "@somar/sdk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Somar SDK for the web \u2014 send your product's events, sessions, errors, and feature-flag reads to your Somar workspace.",
   "license": "MIT",
   "type": "module",
@@ -15,17 +15,43 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsup",
     "check": "tsc --noEmit",
     "verify": "npm run build && node capture-verification.mjs",
     "verify:delivery": "node delivery-verification.mjs",
-    "test": "npm run check && npm run verify && npm run verify:delivery"
+    "test": "npm run check && npm run verify && npm run verify:delivery && npm run verify:hardening",
+    "verify:hardening": "node hardening-verification.mjs",
+    "prepublishOnly": "npm test"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
     "typescript": "^5.4.0"
+  },
+  "keywords": [
+    "analytics",
+    "product-analytics",
+    "events",
+    "feature-flags",
+    "somar"
+  ],
+  "homepage": "https://github.com/trysomar/somar-sdk-js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/trysomar/somar-sdk-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/trysomar/somar-sdk-js/issues"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -45,7 +45,8 @@
       const apiKey = document.getElementById("key").value.trim();
       if (!apiKey.startsWith("somar_pk_")) return log("✗ key must start with somar_pk_");
       // flushAt:1 so every click sends immediately — easy to watch in real time.
-      api.init({ apiKey, host: HOST, flushAt: 1, autoPageviews: true, autoErrors: true });
+      api.init({ apiKey, host: HOST, flushAt: 1, autoPageviews: true, autoErrors: true,
+                 autocapture: true });   // opt-in since 0.4.0 — this harness exercises it
       log("✓ initialised — auto pageview sent. Now click events.");
     };
     document.querySelectorAll("button[data-ev]").forEach((b) =>

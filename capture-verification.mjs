@@ -82,7 +82,10 @@ const bundle = readFileSync(new URL("./dist/index.global.js", import.meta.url), 
 const somar = new Function(`${bundle}; return somar;`)().somar;
 
 // ── Exercise the product like a real user ───────────────────────────────────
-somar.init({ apiKey: "somar_pk_" + "a".repeat(48), host: HOST, flushAt: 1000 });
+// autocapture is OPT-IN as of 0.4.0 — this suite verifies it works when
+// asked for, so it asks. hardening-verification.mjs proves the default is off.
+somar.init({ apiKey: "somar_pk_" + "a".repeat(48), host: HOST, flushAt: 1000,
+             autocapture: true });
 
 somar.identify("user-42", { email: "ada@capsha.example", plan: "builder" });
 somar.group("company", "acme", { industry: "photography" });

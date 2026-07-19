@@ -32,6 +32,23 @@ export function warnOnce(key: string, message: string): void {
   try { console.warn(`[somar] ${message}`); } catch { /* no console */ }
 }
 
+/** Recursively redact any property whose KEY matches one of `keys`
+ *  (case-insensitive). Runs before `before_send`, so a hook sees masked data
+ *  too — masking is a floor, not something a hook can accidentally undo. */
+export function maskProps(value: unknown, keys: string[], depth = 0): unknown {
+  if (keys.length === 0 || depth >= CONTRACT.max_property_depth) return value;
+  if (Array.isArray(value)) return value.map((v) => maskProps(v, keys, depth + 1));
+  if (value !== null && typeof value === "object") {
+    const out: Props = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = keys.some((m) => m.toLowerCase() === k.toLowerCase())
+        ? "[masked]" : maskProps(v, keys, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 /** Contract §3: strip control chars, collapse whitespace, trim, cap at 200.
  *  Case- and separator-preserving — sdk.events.<name> metrics key on the
  *  exact name, so folding case would re-key customers' metrics. */

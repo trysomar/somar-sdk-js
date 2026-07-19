@@ -7,7 +7,7 @@ Send your product's events, sessions, errors, and feature-flag reads to your Som
 ### Script tag
 
 ```html
-<script src="https://cdn.trysomar.com/sdk/somar.js"></script>
+<script src="https://trysomar.com/somar.js"></script>
 <script>
   somar.somar.init({ apiKey: "somar_pk_…" });
 </script>
@@ -47,6 +47,42 @@ somar.reset();                                         // on logout
 ```
 
 Events batch (20 events / 10 s) and survive page closes via `sendBeacon` and a localStorage queue. Sessions rotate after 30 minutes of inactivity. The SDK automatically captures privacy-scrubbed page context, attribution, device/browser context, errors, and Core Web Vitals. Enable privacy-safe click/form autocapture explicitly with `autocapture: true`; it records structural element metadata and `data-somar-*` attributes, never field values or element text.
+
+## Privacy controls
+
+Three switches, in the order they apply:
+
+```ts
+somar.init({
+  apiKey: "somar_pk_…",
+
+  // 1. Redact by property key, anywhere in props/context, case-insensitive.
+  mask: ["email", "phone", "token"],
+
+  // 2. Last look at every event. Mutate it, or return null to drop it.
+  //    Runs AFTER masking, so masking is a floor a hook can't undo.
+  //    If this throws, the event is dropped — a redaction hook that broke
+  //    must not fall through to sending unredacted data.
+  before_send: (event) => {
+    if (event.name === "internal_ping") return null;
+    event.props.tenant = currentTenant();
+    return event;
+  },
+
+  // 3. The SDK swallows every error so it can never break your app.
+  //    This is the one channel that reports them.
+  debug: import.meta.env.DEV,
+});
+```
+
+`reset()` on logout rotates the anonymous id and clears super properties and
+cached flags, while **keeping** the opt-out preference — a privacy choice
+belongs to the device, not the account that just signed out. Calling
+`identify()` with a different user than this device last identified as rotates
+automatically, so two people sharing a browser are never merged into one person.
+
+The SDK never records field values, element text, IP addresses, or session
+recordings, and it strips non-attribution query parameters from every URL.
 
 ## Build
 
