@@ -212,6 +212,32 @@ check("reset() rotates distinct_id",
       !!afterReset?.distinct_id && afterReset.distinct_id !== beforeResetDistinct);
 check("opt-out survives reset()", !allNames.includes("suppressed_after_optout"));
 
+// ── Identity (docs/identity-resolution.md) ──────────────────────────────────
+// Repeated identify keeps the device id; a DIFFERENT user rotates it (the
+// shared-device safeguard); $set/$set_once ride a "$set" profile event.
+somar.identify("switch-a");
+somar.capture("as_user_a");
+somar.identify("switch-a");                                   // same user: no-op
+somar.capture("as_user_a2");
+somar.identify("switch-b");                                   // user switch: rotate
+somar.capture("as_user_b");
+somar.setPersonProperties({ title: "captain" }, { seeded: "yes" });
+await somar.flush();
+await new Promise((r) => setTimeout(r, 250));
+
+console.log("\nIdentity");
+const asA = byName("as_user_a"), asA2 = byName("as_user_a2"), asB = byName("as_user_b");
+check("repeated identify keeps the device id",
+      !!asA?.distinct_id && asA.distinct_id === asA2?.distinct_id);
+check("identifying a DIFFERENT user rotates distinct_id",
+      !!asB?.distinct_id && asB.distinct_id !== asA?.distinct_id);
+const identifyB = received.find((e) => e.name === "$identify" && e.props?.$user_id === "switch-b");
+check("switch-b's $identify carries the NEW distinct_id",
+      identifyB?.distinct_id === asB?.distinct_id);
+const setEvent = received.find((e) => e.name === "$set");
+check("setPersonProperties sends $set / $set_once",
+      setEvent?.props?.$set?.title === "captain" && setEvent?.props?.$set_once?.seeded === "yes");
+
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 check("$lib_version is the package version (build-injected)",
       sample?.context?.$lib_version === pkg.version,

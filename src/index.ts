@@ -352,9 +352,21 @@ export const somar = {
     }
   },
 
-  /** Name the current person. Anonymous history stitches to this id server-side. */
+  /** Name the current person. Anonymous history stitches to this id server-side.
+   *  Identifying a DIFFERENT user on this device first rotates the identity
+   *  (as reset() would) — the vendor-invariant that stops two people on one
+   *  browser being merged into one person. Same user again is a no-op. */
   identify(userID: string, props: Props = {}): void {
+    const previous = storageGet("identified_as");
+    if (previous && previous !== userID) this.reset();
+    storageSet("identified_as", userID);
     enqueue("$identify", { $user_id: userID, $set: sanitiseProps(props) });
+  },
+
+  /** Person profile properties: `props` overwrite ($set), `once` only fill
+   *  keys the person does not already have ($set_once). */
+  setPersonProperties(props: Props, once: Props = {}): void {
+    enqueue("$set", { $set: sanitiseProps(props), $set_once: sanitiseProps(once) });
   },
 
   /** Record something the person did. */
@@ -469,6 +481,7 @@ export const somar = {
    *  device, queued events to the person who generated them). */
   reset(): void {
     storageRemove("distinct_id");
+    storageRemove("identified_as");
     storageRemove("session");
     storageRemove("flags");
     storageRemove("super_properties");
