@@ -16,11 +16,11 @@ Send your product's events, sessions, errors, and feature-flag reads to your Som
 ### npm
 
 ```bash
-npm install @somar/sdk
+npm install @somar-labs/sdk
 ```
 
 ```ts
-import somar from "@somar/sdk";
+import somar from "@somar-labs/sdk";
 
 somar.init({ apiKey: "somar_pk_…" });
 ```

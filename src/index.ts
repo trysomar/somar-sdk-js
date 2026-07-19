@@ -1,6 +1,6 @@
 // Somar SDK for the web.
 //
-//   import somar from "@somar/sdk";
+//   import somar from "@somar-labs/sdk";
 //   somar.init({ apiKey: "somar_pk_…" });
 //   somar.capture("signup_completed", { plan: "pro" });
 //

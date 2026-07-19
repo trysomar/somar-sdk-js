@@ -135,7 +135,7 @@ console.log("\nBatching");
 check("no request exceeds 100 events",
       requests.every((r) => r.events.length <= 100),
       `largest was ${Math.max(...requests.map((r) => r.events.length))}`);
-check(`built from @somar/sdk ${pkg.version}`, !!pkg.version);
+check(`built from @somar-labs/sdk ${pkg.version}`, !!pkg.version);
 
 server.close();
 console.log(failures === 0

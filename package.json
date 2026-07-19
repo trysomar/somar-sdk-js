@@ -1,5 +1,5 @@
 {
-  "name": "@somar/sdk",
+  "name": "@somar-labs/sdk",
   "version": "0.4.0",
   "description": "Somar SDK for the web \u2014 send your product's events, sessions, errors, and feature-flag reads to your Somar workspace.",
   "license": "MIT",
