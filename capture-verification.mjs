@@ -179,7 +179,7 @@ check("time on page recorded", leave?.props?.$time_on_page_ms !== undefined);
 // ── The event contract (docs/event-contract.md) ─────────────────────────────
 // Drive the misuse paths and the reset/opt-out semantics, then assert the SDK
 // enforced the contract — and that its vendored constants still match the
-// canonical docs/event-contract.json.
+// canonical Somar/docs/event-contract.json.
 const beforeResetDistinct = sample?.distinct_id;
 somar.capture("$forged_event", { evil: true });          // reserved name → dropped
 somar.capture("  Weird   Name  ");                 // messy name → normalised
@@ -261,15 +261,15 @@ const sortKeys = (v) => Array.isArray(v) ? v.map(sortKeys)
     : v;
 try {
   const canonical = JSON.parse(
-    readFileSync(new URL("../docs/event-contract.json", import.meta.url), "utf8"));
+    readFileSync(new URL("../Somar/docs/event-contract.json", import.meta.url), "utf8"));
   const { CONTRACT } = await import("./dist/index.js");
-  check("CONTRACT matches docs/event-contract.json",
+  check("CONTRACT matches Somar/docs/event-contract.json",
         JSON.stringify(sortKeys(CONTRACT)) === JSON.stringify(sortKeys(canonical.enforced)),
         "vendored constants drifted from the canonical contract");
 } catch (e) {
   if (e?.code === "ENOENT") {
     console.log("  - contract parity skipped (standalone checkout, no ../docs)");
-  } else { check("CONTRACT matches docs/event-contract.json", false, String(e)); }
+  } else { check("CONTRACT matches Somar/docs/event-contract.json", false, String(e)); }
 }
 
 server.close();
