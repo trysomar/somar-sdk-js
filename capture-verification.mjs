@@ -12,14 +12,17 @@
 // Exit code 0 = every behaviour in the taxonomy was captured.
 
 import http from "node:http";
+import { gunzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 // ── A throwaway ingest server that records what the SDK sends ───────────────
+// Bodies are collected as BUFFERS and decompressed when the SDK gzips them —
+// the real endpoint accepts both, so the harness must too.
 const received = [];
 const server = http.createServer((req, res) => {
-  let body = "";
-  req.on("data", (c) => (body += c));
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
     if (req.url.startsWith("/flags")) {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -29,12 +32,16 @@ const server = http.createServer((req, res) => {
                  old_thing: { enabled: false, payload: null } },
       }));
     }
+    const raw = Buffer.concat(chunks);
+    let events = [];
     try {
-      const parsed = JSON.parse(body);
-      for (const e of parsed.events ?? []) received.push(e);
+      const text = req.headers["content-encoding"] === "gzip"
+        ? gunzipSync(raw).toString("utf8") : raw.toString("utf8");
+      events = JSON.parse(text).events ?? [];
+      for (const e of events) received.push(e);
     } catch { /* malformed bodies are a failure the assertions will catch */ }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ accepted: (JSON.parse(body).events ?? []).length, dropped: 0 }));
+    res.end(JSON.stringify({ accepted: events.length, dropped: 0, quarantined: 0 }));
   });
 });
 await new Promise((r) => server.listen(0, r));

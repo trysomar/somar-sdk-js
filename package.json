@@ -21,7 +21,8 @@
     "build": "tsup",
     "check": "tsc --noEmit",
     "verify": "npm run build && node capture-verification.mjs",
-    "test": "npm run check && npm run verify"
+    "verify:delivery": "node delivery-verification.mjs",
+    "test": "npm run check && npm run verify && npm run verify:delivery"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

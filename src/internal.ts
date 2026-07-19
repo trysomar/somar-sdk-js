@@ -23,6 +23,32 @@ export interface Config {
 const STORAGE_PREFIX = "somar_";
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_QUEUE = 500;
+const BASE_BACKOFF_MS = 2_000;
+const MAX_BACKOFF_MS = 60_000;
+const GZIP_MIN_BYTES = 1_024;
+
+type SendResult =
+  | { kind: "ok" }
+  | { kind: "drop" }
+  | { kind: "retry"; afterMs?: number };
+
+/** Compress when the browser can and the payload is worth it. Falls back to
+ *  plain JSON everywhere else — the endpoint accepts both. */
+async function maybeGzip(payload: string):
+  Promise<{ data: BodyInit; headers: Record<string, string> }> {
+  const plain = { data: payload, headers: { "Content-Type": "application/json" } };
+  if (typeof CompressionStream === "undefined" || payload.length < GZIP_MIN_BYTES) return plain;
+  try {
+    const stream = new Blob([payload]).stream().pipeThrough(new CompressionStream("gzip"));
+    const data = await new Response(stream).blob();
+    return {
+      data,
+      headers: { "Content-Type": "application/json", "Content-Encoding": "gzip" },
+    };
+  } catch {
+    return plain;
+  }
+}
 
 export function storageGet(key: string): string | null {
   try { return localStorage.getItem(STORAGE_PREFIX + key); } catch { return null; }
@@ -84,7 +110,7 @@ export function sessionID(): string {
 export class EventQueue {
   private queue: QueuedEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private backoffMs = 0;
+  private attempt = 0;
   private flushing = false;
 
   constructor(private config: Config) {
@@ -130,35 +156,66 @@ export class EventQueue {
     try {
       while (this.queue.length > 0) {
         const batch = this.takeBatch();
-        const ok = await this.send(batch);
-        if (!ok) {
-          // Put the batch back and back off — the server told us to slow
-          // down or the network is out. Dropped-event accounting from a 200
-          // is NOT a failure; those events can never become acceptable.
-          this.queue = batch.concat(this.queue).slice(0, MAX_QUEUE);
-          this.persist();
-          this.backoffMs = Math.min(this.backoffMs === 0 ? 2000 : this.backoffMs * 2, 60_000);
-          this.timer = setTimeout(() => void this.flush(), this.backoffMs);
-          return;
+        const result = await this.send(batch);
+        if (result.kind === "ok") {
+          this.attempt = 0;
+          continue;
         }
-        this.backoffMs = 0;
+        if (result.kind === "drop") {
+          // The server rejected this batch for a reason retrying can never
+          // fix (4xx). takeBatch already removed it; dropping is the honest
+          // outcome — hoarding it would block every later event forever.
+          this.attempt = 0;
+          this.persist();
+          continue;
+        }
+        // Retryable: put the batch back, front of the queue, and wait.
+        this.queue = batch.concat(this.queue).slice(0, MAX_QUEUE);
+        this.persist();
+        this.timer = setTimeout(() => void this.flush(), this.nextDelay(result.afterMs));
+        return;
       }
     } finally {
       this.flushing = false;
     }
   }
 
-  private async send(batch: QueuedEvent[]): Promise<boolean> {
+  /** Exponential backoff with jitter, or exactly what Retry-After asked for.
+   *  Jitter matters: without it every client that went offline together comes
+   *  back in the same millisecond. */
+  private nextDelay(afterMs?: number): number {
+    if (afterMs !== undefined) { this.attempt = 0; return Math.min(afterMs, MAX_BACKOFF_MS); }
+    this.attempt += 1;
+    const ceiling = Math.min(BASE_BACKOFF_MS * 2 ** (this.attempt - 1), MAX_BACKOFF_MS);
+    return Math.round(ceiling / 2 + Math.random() * (ceiling / 2));
+  }
+
+  private async send(batch: QueuedEvent[]): Promise<SendResult> {
     try {
+      const payload = JSON.stringify({ api_key: this.config.apiKey, events: batch });
+      const body = await maybeGzip(payload);
       const res = await fetch(this.config.host, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ api_key: this.config.apiKey, events: batch }),
+        headers: body.headers,
+        body: body.data,
       });
-      if (res.status === 401) { this.queue = []; this.persist(); return true; } // bad key: stop hoarding
-      return res.ok;
+      if (res.ok) return { kind: "ok" };
+      if (res.status === 401) {
+        this.queue = []; this.persist();          // bad key: stop hoarding
+        return { kind: "ok" };
+      }
+      if (res.status === 429) {
+        const header = res.headers.get("retry-after");
+        const seconds = header ? Number(header) : NaN;
+        return { kind: "retry", afterMs: Number.isFinite(seconds) ? seconds * 1000 : undefined };
+      }
+      // Every other 4xx is permanent: malformed body, oversized batch, bad
+      // encoding. Retrying re-sends the identical bytes to the identical
+      // verdict, forever, while newer events queue behind it.
+      if (res.status >= 400 && res.status < 500) return { kind: "drop" };
+      return { kind: "retry" };                    // 5xx: ours to fix, keep them
     } catch {
-      return false;
+      return { kind: "retry" };                    // offline
     }
   }
 
