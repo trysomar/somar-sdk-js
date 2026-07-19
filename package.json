@@ -24,9 +24,10 @@
     "check": "tsc --noEmit",
     "verify": "npm run build && node capture-verification.mjs",
     "verify:delivery": "node delivery-verification.mjs",
-    "test": "npm run check && npm run verify && npm run verify:delivery && npm run verify:hardening",
+    "test": "npm run check && npm run verify && npm run verify:delivery && npm run verify:hardening && npm run verify:surveys",
     "verify:hardening": "node hardening-verification.mjs",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "verify:surveys": "node survey-verification.mjs"
   },
   "devDependencies": {
     "tsup": "^8.0.0",

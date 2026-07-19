@@ -23,9 +23,11 @@ import {
   uuid,
 } from "./internal";
 import { CONTRACT, maskProps, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
+import { Survey, renderSurvey, matchesURL, responseProps } from "./surveys";
 
 export { CONTRACT } from "./contract";
 export type { SomarEvent, Props } from "./internal";
+export type { Survey, SurveyQuestion } from "./surveys";
 
 const DEFAULT_HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
 
@@ -65,6 +67,9 @@ interface InitOptions {
   networkCapture?: boolean;
   /** Honour the browser Do Not Track preference. Default true. */
   respectDoNotTrack?: boolean;
+  /** Fetch and render in-product surveys. Default true; a survey only ever
+   *  appears if you created one and it targets this person. */
+  surveys?: boolean;
 }
 
 interface FlagValue { enabled: boolean; payload: unknown }
@@ -72,6 +77,7 @@ interface FlagValue { enabled: boolean; payload: unknown }
 let config: Config | null = null;
 let queue: EventQueue | null = null;
 let masked: string[] = [];
+let surveys: Survey[] = [];
 let beforeSend: ((event: SomarEvent) => SomarEvent | null | undefined) | null = null;
 let flags: Record<string, FlagValue> = {};
 let flagsLoaded = false;
@@ -226,6 +232,27 @@ async function loadFlags(): Promise<void> {
   } catch { /* the cache (or empty flags) stands */ }
   flagsLoaded = true;
   for (const cb of flagsLoadedCallbacks.splice(0)) cb(flags);
+}
+
+/** Ask the server what this person should see, then show the first popover
+ *  that matches this URL. Never more than one at a time — two surveys stacked
+ *  on someone's screen is the fastest way to get the SDK removed. */
+async function loadSurveys(): Promise<void> {
+  if (!config || optedOut || typeof document === "undefined") return;
+  try {
+    const url = `${config.host}/surveys?api_key=${encodeURIComponent(config.apiKey)}` +
+      `&distinct_id=${encodeURIComponent(distinctID())}`;
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const body = await res.json() as { surveys?: Survey[] };
+    surveys = body.surveys ?? [];
+    const here = typeof window !== "undefined" ? window.location.href : "";
+    const next = surveys.find((s) => s.type === "popover" && matchesURL(s, here));
+    if (next) renderSurvey(next, (event, props) => enqueue(event, props));
+  } catch (err) {
+    // A surveys outage must be invisible to the host page.
+    debugLog("surveys unavailable", err);
+  }
 }
 
 function hookHistory(): void {
@@ -401,6 +428,7 @@ export const somar = {
       if (options.webVitals !== false) hookWebVitals();
       if (options.networkCapture !== false) hookNetwork();
       hookScrollDepth();
+      if (options.surveys !== false) void loadSurveys();
     }
   },
 
@@ -520,6 +548,32 @@ export const somar = {
   onFlagsLoaded(callback: (flags: Record<string, FlagValue>) => void): void {
     if (flagsLoaded) callback(flags);
     else flagsLoadedCallbacks.push(callback);
+  },
+
+  /** Surveys targeted at this person that you render yourself (type "api").
+   *  Popovers are shown automatically and are not returned here. */
+  getSurveys(): Survey[] {
+    return surveys.filter((s) => s.type === "api");
+  },
+
+  /** Report an answer to a survey you rendered yourself. `answers` is keyed by
+   *  QUESTION ID — never by position, so reordering questions can never
+   *  re-label historical answers. */
+  submitSurvey(surveyID: string, answers: Record<string, unknown>): void {
+    const survey = surveys.find((s) => s.id === surveyID);
+    if (!survey) {
+      warnOnce(`survey:${surveyID}`, `submitSurvey("${surveyID}") — no such survey is targeted at this person.`);
+      return;
+    }
+    enqueue("$survey_sent", responseProps(survey, answers));
+  },
+
+  /** Record that someone was shown, or dismissed, a survey you rendered. */
+  surveyShown(surveyID: string): void {
+    enqueue("$survey_shown", { $survey_id: surveyID });
+  },
+  surveyDismissed(surveyID: string): void {
+    enqueue("$survey_dismissed", { $survey_id: surveyID });
   },
 
   /** Push queued events to the server now. */
