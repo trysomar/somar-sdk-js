@@ -247,7 +247,13 @@ export class EventQueue {
     if (this.queue.length === 0 || typeof navigator === "undefined" || !navigator.sendBeacon) return;
     const batch = this.takeBatch();
     const payload = JSON.stringify({ api_key: this.config.apiKey, events: batch });
-    if (!navigator.sendBeacon(this.config.host, new Blob([payload], { type: "application/json" }))) {
+    // text/plain, NOT application/json. application/json is not a CORS-safelisted
+    // content type, so it triggers a preflight — and a preflight cannot reliably
+    // complete while the page is unloading. The beacon is then dropped and the
+    // events are gone, intermittently, in a way that looks like "sometimes it
+    // doesn't work". The server reads the body with JSON.parse(raw.text) and
+    // never inspects Content-Type, so a simple type costs us nothing.
+    if (!navigator.sendBeacon(this.config.host, new Blob([payload], { type: "text/plain" }))) {
       this.queue = batch.concat(this.queue);
       this.persist();
     }

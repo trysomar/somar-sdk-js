@@ -285,6 +285,27 @@ try {
   } else { check("CONTRACT matches Somar/docs/event-contract.json", false, String(e)); }
 }
 
+// ── The page-hide beacon must not need a CORS preflight ─────────────────────
+// application/json is not a CORS-safelisted content type, so it forces a
+// preflight — and a preflight cannot reliably complete while the page is
+// unloading. The beacon is dropped and those events vanish, intermittently.
+// That failure mode is invisible in tests that only exercise the timer flush,
+// which is exactly how it survived until someone said "sometimes it doesn't".
+let beaconType = null;
+let beaconBody = null;
+Object.defineProperty(globalThis.navigator, "sendBeacon", {
+  configurable: true,
+  value: (_url, blob) => { beaconType = blob?.type ?? null; beaconBody = blob; return true; },
+});
+somar.capture("beacon_probe", { via: "page-hide" });
+Object.defineProperty(window.document, "visibilityState",
+  { configurable: true, get: () => "hidden" });
+window.document.dispatchEvent(new window.Event("visibilitychange"));
+
+check("page-hide sends a beacon at all", beaconBody !== null);
+check("the beacon uses a CORS-simple content type (no preflight on unload)",
+      beaconType === "text/plain", `got ${beaconType}`);
+
 server.close();
 window.close();
 
