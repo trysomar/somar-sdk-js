@@ -483,6 +483,26 @@ export const somar = {
     enqueue("purchase", { currency: "USD", ...sanitiseProps(props), $revenue: amount });
   },
 
+  /**
+   * A refund. The rollup already understood `is_refund` / `refund_amount`, but
+   * there was no way to send one without reading the SQL — so nobody did, and
+   * every refund metric sat empty while looking filled.
+   *
+   * The amount is stored POSITIVE and flagged, not as negative revenue: a
+   * refund is its own fact. Somar can then show gross revenue, refunds, and
+   * net separately, instead of a single figure that quietly nets off and hides
+   * how much was handed back.
+   */
+  captureRefund(amount: number, props: Props = {}): void {
+    enqueue("purchase", {
+      currency: "USD",
+      ...sanitiseProps(props),
+      is_refund: true,
+      refund_amount: Math.abs(amount),
+      $revenue: -Math.abs(amount),
+    });
+  },
+
   setConsent(consent: Props): void { registerInternal({ $consent: consent, $opt_out: false }); },
   optOut(): void { optedOut = true; storageSet("opted_out", "1"); },
   optIn(): void { optedOut = false; storageRemove("opted_out"); enqueue("$consent", { $opt_out: false }); },

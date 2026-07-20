@@ -100,6 +100,7 @@ somar.captureRevenue(49, { plan: "builder", currency: "USD" });// revenue
 // Object.entries("AUD") yields indexed characters, so without a type guard this
 // ships {0:"A",1:"U",2:"D"} as properties and loses the real ones in silence.
 somar.captureRevenue(99, "AUD", { plan: "ghost" });
+somar.captureRefund(20, { plan: "builder", reason: "changed_mind" });
 somar.captureError(new Error("upload failed"));               // error
 somar.isEnabled("new_checkout");                              // flag exposure (after load)
 
@@ -171,6 +172,15 @@ check("plan rides the purchase", byName("purchase")?.props?.plan === "builder");
 // amount is still real, so the event stands — but the indexed garbage must
 // not be there, and it must not claim a plan it never received.
 const wrongShape = received.filter((e) => e.name === "purchase" && e.props?.$revenue === 99)[0];
+// A refund is its own fact, stored positive and flagged — not silently netted
+// off revenue, which would hide how much was handed back.
+const refund = received.filter((e) => e.name === "purchase" && e.props?.is_refund === true)[0];
+check("refund is flagged and stored positive",
+      refund?.props?.refund_amount === 20 && refund?.props?.$revenue === -20,
+      JSON.stringify(refund?.props));
+check("refund keeps its reason and plan",
+      refund?.props?.plan === "builder" && refund?.props?.reason === "changed_mind");
+
 check("wrong-shaped props are dropped, not indexed",
       wrongShape !== undefined && wrongShape.props["0"] === undefined
         && wrongShape.props["1"] === undefined && wrongShape.props.plan === undefined,

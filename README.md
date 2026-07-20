@@ -40,6 +40,7 @@ if (somar.isEnabled("new-onboarding")) {              // feature flags
 }
 
 somar.captureRevenue(49, { currency: "AUD", plan: "builder" });
+somar.captureRefund(49, { currency: "AUD", plan: "builder", reason: "changed_mind" });
 somar.register({ app_area: "dashboard" });            // persistent properties
 somar.optOut();                                        // honour a privacy request
 somar.captureError(err);                               // errors (window errors are automatic)
