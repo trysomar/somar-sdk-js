@@ -96,6 +96,10 @@ window.document.getElementById("signup")
 
 somar.capture("photo_captured", { filter: "mono" });          // custom event
 somar.captureRevenue(49, { plan: "builder", currency: "USD" });// revenue
+// The three-argument shape nobody has: captureRevenue(amount, currency, props).
+// Object.entries("AUD") yields indexed characters, so without a type guard this
+// ships {0:"A",1:"U",2:"D"} as properties and loses the real ones in silence.
+somar.captureRevenue(99, "AUD", { plan: "ghost" });
 somar.captureError(new Error("upload failed"));               // error
 somar.isEnabled("new_checkout");                              // flag exposure (after load)
 
@@ -162,6 +166,15 @@ check("no raw IP collected", !JSON.stringify(received).includes("$ip"));
 console.log("\nRevenue & account detail");
 check("revenue amount on purchase", byName("purchase")?.props?.$revenue === 49);
 check("plan rides the purchase", byName("purchase")?.props?.plan === "builder");
+
+// A caller passing a string where props belong must not produce data. The
+// amount is still real, so the event stands — but the indexed garbage must
+// not be there, and it must not claim a plan it never received.
+const wrongShape = received.filter((e) => e.name === "purchase" && e.props?.$revenue === 99)[0];
+check("wrong-shaped props are dropped, not indexed",
+      wrongShape !== undefined && wrongShape.props["0"] === undefined
+        && wrongShape.props["1"] === undefined && wrongShape.props.plan === undefined,
+      JSON.stringify(wrongShape?.props));
 check("group membership rides later events", sample?.props?.$groups?.company === "acme");
 
 console.log("\nError detail");

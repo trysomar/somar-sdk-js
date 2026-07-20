@@ -77,6 +77,17 @@ function sanitiseValue(value: unknown, depth: number): unknown {
  *  SDK code adds its own `$` properties AFTER this runs. */
 export function sanitiseProps(props: Props): Props {
   const out: Props = {};
+  // A non-object here is a caller mistake, most often `captureRevenue(49,
+  // "USD", {...})` — the old three-argument shape. Object.entries("USD")
+  // yields [["0","U"],["1","S"],["2","D"]], so without this guard the event
+  // ships indexed garbage as properties and the real props are lost SILENTLY.
+  // Say so once and drop it, rather than inventing data.
+  if (props !== null && props !== undefined
+      && (typeof props !== "object" || Array.isArray(props))) {
+    warnOnce("props:not-an-object",
+      `properties must be an object — received ${Array.isArray(props) ? "an array" : typeof props}, which was ignored. If you meant a currency, pass it as a property: captureRevenue(49, { currency: "USD" }).`);
+    return out;
+  }
   for (const [key, value] of Object.entries(props ?? {})) {
     if (key.startsWith("$")) {
       warnOnce(`prop:${key}`, `"${key}" is a reserved Somar property and was dropped — the $ namespace is platform-only (see event-contract.md §4).`);
