@@ -32,12 +32,22 @@
   </div>
 
   <div id="log">Not initialised yet.</div>
+  <p style="font-size:12px;color:#666">Sending to: <code id="host"></code></p>
 
   <script>
     // The IIFE global is `somar`; the API sits on `somar.somar` (matches the
     // snippet the app shows). Point host at the LIVE ingest function.
     const api = window.somar.somar;
-    const HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
+    // Defaults to the live ingest function. Override for local work — e.g.
+    // the ClickHouse demo rig:
+    //   ?host=http://localhost:8787   (Somar/scripts/clickhouse-demo.mjs)
+    // Default = the production capture service. Overrides:
+    //   ?host=http://localhost:8787   (the ClickHouse demo rig)
+    //   ?host=https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest
+    //   (the retired edge ingest — only until capture is deployed)
+    const HOST = new URLSearchParams(location.search).get("host")
+      || "https://capture.trysomar.com";
+    document.getElementById("host").textContent = HOST;
     const log = (m) => { const el = document.getElementById("log");
       el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent; };
 

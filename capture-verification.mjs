@@ -26,10 +26,12 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     if (req.url.startsWith("/flags")) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      // One flag on, one off — enough to exercise exposure capture.
+      // One boolean flag on, one off, and one MULTIVARIATE — the server
+      // assigns the arm, so the SDK's job is only to report it faithfully.
       return res.end(JSON.stringify({
         flags: { new_checkout: { enabled: true, payload: { variant: "b" } },
-                 old_thing: { enabled: false, payload: null } },
+                 old_thing: { enabled: false, payload: null },
+                 pricing_test: { enabled: true, variant: "test", payload: { price: 9 } } },
       }));
     }
     const raw = Buffer.concat(chunks);
@@ -109,6 +111,7 @@ somar.page();
 
 await new Promise((r) => setTimeout(r, 250));                 // let flags resolve
 somar.isEnabled("new_checkout");
+somar.getFeatureFlag("pricing_test");                         // multivariate exposure
 await somar.flush();
 await new Promise((r) => setTimeout(r, 250));
 
@@ -136,6 +139,31 @@ check("custom event", names.includes("photo_captured"));
 check("revenue", names.includes("purchase"));
 check("error", names.includes("$error"));
 check("feature-flag exposure", names.includes("$feature_flag_called"));
+
+// ── The experiment loop ─────────────────────────────────────────────────────
+// sdk_experiment_results computes its posterior from props.$variant on THIS
+// event. Before multivariate flags existed nothing ever wrote it, so an
+// experiment collected exposures and reported "not enough data" forever. The
+// arm must survive the trip from the server, through evaluation, onto the wire.
+const exposures = received.filter((e) => e.name === "$feature_flag_called");
+const arm = exposures.find((e) => e.props?.$flag_key === "pricing_test");
+check("a multivariate flag reports its assigned arm",
+      arm?.props?.$variant === "test", JSON.stringify(arm?.props));
+check("getFeatureFlag returns the arm, not a boolean",
+      somar.getFeatureFlag("pricing_test") === "test",
+      String(somar.getFeatureFlag("pricing_test")));
+check("getFeatureFlag returns true/false for a boolean flag",
+      somar.getFeatureFlag("new_checkout") === true);
+check("an unknown flag is undefined, never false",
+      somar.getFeatureFlag("no_such_flag") === undefined);
+// A boolean flag must not carry $variant at all: the analysis distinguishes
+// "not an experiment" from "arm unknown", and a null would collapse the two.
+const boolean = exposures.find((e) => e.props?.$flag_key === "new_checkout");
+check("a boolean flag sends NO $variant key",
+      boolean !== undefined && !("$variant" in (boolean.props ?? {})),
+      JSON.stringify(boolean?.props));
+check("the per-variant payload reaches the app",
+      JSON.stringify(somar.getFlag("pricing_test")?.payload) === JSON.stringify({ price: 9 }));
 
 console.log("\nEvent envelope (every event)");
 const sample = byName("photo_captured");

@@ -15,6 +15,10 @@
   <h1>Somar SDK test page</h1>
   <p>Build the SDK (<code>npm run build</code>), paste your project key below, then press buttons and watch events land in your workspace.</p>
   <input id="key" placeholder="somar_pk_…" style="width: 100%; padding: 8px;" />
+  <!-- HOST is here because the default is capture.trysomar.com, and pointing a
+       test page at production DNS is the one thing you cannot do before that
+       DNS exists. Leave it alone once it does. -->
+  <input id="host" value="https://somar-capture-syd.fly.dev" style="width: 100%; padding: 8px; margin-top: 6px;" />
   <button id="init">Initialize</button>
   <button id="signup">capture("signup_completed")</button>
   <button id="invite">capture("teammate_invited")</button>
@@ -22,6 +26,10 @@
   <button id="error">throw an error</button>
   <button id="flag">read flag "new-onboarding"</button>
   <button id="flush">flush now</button>
+  <!-- Type in this box, then watch the recording: it must render as dots.
+       It is the masking promise, made visible. -->
+  <input id="secret" placeholder="Type a fake password here — it must NOT appear in the replay"
+         style="width: 100%; padding: 8px; margin-top: 10px;" />
   <div id="log"></div>
 
   <script src="../dist/index.global.js"></script>
@@ -29,9 +37,12 @@
     const log = (line) => { document.getElementById("log").textContent += line + "\n"; };
     const sdk = somar.somar || somar.default || somar;
     document.getElementById("init").onclick = () => {
+      const host = document.getElementById("host").value.trim();
       sdk.init({ apiKey: document.getElementById("key").value.trim(),
-                 autocapture: true });   // opt-in since 0.4.0
-      log("initialized (auto $pageview sent)");
+                 host: host || undefined,   // undefined → the shipped default
+                 autocapture: true,         // opt-in since 0.4.0
+                 session_replay: true });   // opt-in since 0.5.0 — masked in-page
+      log("initialized → " + (host || "capture.trysomar.com") + " (auto $pageview sent)");
     };
     document.getElementById("signup").onclick = () => { sdk.capture("signup_completed", { plan: "pro" }); log("signup_completed queued"); };
     document.getElementById("invite").onclick = () => { sdk.capture("teammate_invited"); log("teammate_invited queued"); };

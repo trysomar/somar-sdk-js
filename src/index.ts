@@ -24,12 +24,22 @@ import {
 } from "./internal";
 import { CONTRACT, maskProps, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
 import { Survey, renderSurvey, matchesURL, responseProps } from "./surveys";
+import { startReplay } from "./replay";
 
 export { CONTRACT } from "./contract";
 export type { SomarEvent, Props } from "./internal";
+// The replay test seam — underscore-prefixed like the debug seam, present so
+// replay-verification.mjs can drive the SHIPPING masking code against a real
+// DOM. Not public API; masking correctness is exactly the thing that must be
+// tested on the built artefact rather than the source.
+export { maskedSnapshot as __maskedSnapshot } from "./replay";
 export type { Survey, SurveyQuestion } from "./surveys";
 
-const DEFAULT_HOST = "https://dkdrkjndprldmthdkxxk.supabase.co/functions/v1/sdk-ingest";
+// capture.trysomar.com is the Go capture service (somar-capture): ingest
+// lands there and /flags + /surveys pass through to the edge function. ONE
+// host, changed BEFORE launch on purpose — once a customer ships an app with
+// a host baked in, that URL must live forever (docs/ingest-cutover.md).
+const DEFAULT_HOST = "https://capture.trysomar.com";
 
 // Injected by the build (tsup --define) from package.json — never maintained
 // by hand; a hardcoded copy here once drifted from the released version.
@@ -50,6 +60,13 @@ interface InitOptions {
    *  behaviour you asked for by calling capture(); autocapture records
    *  interactions you did not name, so it is a choice you make explicitly. */
   autocapture?: boolean;
+  /** Record masked DOM snapshots and interactions for session replay.
+   *  **Default false — replay is opt-in**, for the same reason autocapture
+   *  is: it records what you did not name. Every input value is masked in
+   *  the page before a byte is sent; `[somar-mask]` hides anything else.
+   *  Requires CompressionStream (evergreen browsers); silently off elsewhere,
+   *  logged through `debug`. */
+  session_replay?: boolean;
   /** Log everything the SDK swallows. Off by default; the only channel
    *  through which the SDK reports its own failures. */
   debug?: boolean;
@@ -72,7 +89,14 @@ interface InitOptions {
   surveys?: boolean;
 }
 
-interface FlagValue { enabled: boolean; payload: unknown }
+interface FlagValue {
+  enabled: boolean;
+  /** The assigned experiment arm, when this flag is multivariate. The SERVER
+   *  decides it — evaluation IS assignment — so every client agrees and the
+   *  arm is stable for a person forever. */
+  variant?: string;
+  payload: unknown;
+}
 
 let config: Config | null = null;
 let queue: EventQueue | null = null;
@@ -425,6 +449,9 @@ export const somar = {
       // Opt-in, not opt-out: autocapture records interactions the customer
       // never named, so it starts off and is switched on deliberately.
       if (options.autocapture === true) hookAutocapture();
+      // Replay is a parallel pipeline: its chunks go to /replay, never the
+      // events queue, so a fat recording can never delay a metric.
+      if (options.session_replay === true) startReplay(config);
       if (options.webVitals !== false) hookWebVitals();
       if (options.networkCapture !== false) hookNetwork();
       hookScrollDepth();
@@ -555,13 +582,29 @@ export const somar = {
     const value = flags[key];
     if (value && !flagExposuresSent.has(key)) {
       flagExposuresSent.add(key);
-      enqueue("$feature_flag_called", { $flag_key: key, $flag_enabled: value.enabled });
+      // $variant is what makes an experiment measurable. sdk_experiment_results
+      // reads it off this exact event; without it an experiment collects
+      // exposures and reports "not enough data" forever. Omitted entirely for a
+      // boolean flag rather than sent as null, so the analysis can tell "not an
+      // experiment" from "arm unknown".
+      const props: Props = { $flag_key: key, $flag_enabled: value.enabled };
+      if (value.variant !== undefined) props.$variant = value.variant;
+      enqueue("$feature_flag_called", props);
     }
     return value;
   },
 
   isEnabled(key: string): boolean {
     return this.getFlag(key)?.enabled ?? false;
+  },
+
+  /** The assigned arm of a multivariate flag, e.g. "control" / "test".
+   *  Returns true/false for a plain boolean flag, and undefined before flags
+   *  load or for an unknown key — so `=== "test"` is always safe to branch on. */
+  getFeatureFlag(key: string): string | boolean | undefined {
+    const value = this.getFlag(key);
+    if (!value) return undefined;
+    return value.variant ?? value.enabled;
   },
 
   /** Runs (immediately if already loaded) once flag evaluation is ready. */
