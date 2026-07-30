@@ -41,11 +41,18 @@ if (somar.isEnabled("new-onboarding")) {              // feature flags
 
 somar.captureRevenue(49, { currency: "AUD", plan: "builder" });
 somar.captureRefund(49, { currency: "AUD", plan: "builder", reason: "changed_mind" });
+somar.captureAIGeneration({                            // what your AI features cost
+  model: "gpt-4.1-mini", inputTokens: 1200, outputTokens: 340, latencyMs: 880,
+});
 somar.register({ app_area: "dashboard" });            // persistent properties
 somar.optOut();                                        // honour a privacy request
 somar.captureError(err);                               // errors (window errors are automatic)
 somar.reset();                                         // on logout
 ```
+
+Leave `costUsd` off `captureAIGeneration` and Somar prices the generation from
+the model and the token counts. Pass it only when you know it from your
+provider — an unknown cost is reported as unknown, never folded in as $0.
 
 Events batch (20 events / 10 s) and survive page closes via `sendBeacon` and a localStorage queue. Sessions rotate after 30 minutes of inactivity. The SDK automatically captures privacy-scrubbed page context, attribution, device/browser context, errors, and Core Web Vitals. Enable privacy-safe click/form autocapture explicitly with `autocapture: true`; it records structural element metadata and `data-somar-*` attributes, never field values or element text.
 

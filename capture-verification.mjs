@@ -103,6 +103,21 @@ somar.captureRevenue(49, { plan: "builder", currency: "USD" });// revenue
 // ships {0:"A",1:"U",2:"D"} as properties and loses the real ones in silence.
 somar.captureRevenue(99, "AUD", { plan: "ghost" });
 somar.captureRefund(20, { plan: "builder", reason: "changed_mind" });
+
+// AI spend. Three shapes, because the interesting property is which of them
+// puts $ai_cost_usd on the wire — see the "AI spend" assertions below.
+somar.captureAIGeneration({                                   // cost NOT known
+  model: "gpt-4.1-mini", inputTokens: 1200, outputTokens: 340,
+  latencyMs: 880, provider: "openai", traceId: "trace-1",
+  props: { feature: "summarise", $ai_model: "forged" },
+});
+somar.captureAIGeneration({                                   // cost known
+  model: "claude-sonnet-4-5", inputTokens: 10, outputTokens: 5,
+  costUsd: 0.000105, isError: true,
+});
+somar.captureAIGeneration({                                   // genuinely free
+  model: "gpt-4.1-nano", inputTokens: 7, outputTokens: 0, costUsd: 0,
+});
 somar.captureError(new Error("upload failed"));               // error
 somar.isEnabled("new_checkout");                              // flag exposure (after load)
 
@@ -214,6 +229,48 @@ check("wrong-shaped props are dropped, not indexed",
         && wrongShape.props["1"] === undefined && wrongShape.props.plan === undefined,
       JSON.stringify(wrongShape?.props));
 check("group membership rides later events", sample?.props?.$groups?.company === "acme");
+
+// ── AI spend ────────────────────────────────────────────────────────────────
+// sdk_ai_overview / sdk_ai_cost / the six sdk.ai.* metrics read this event and
+// nothing could write it: the $ namespace is platform-only, so a customer's
+// hand-built `capture("$ai_generation", { $ai_model: … })` was refused by name
+// and stripped by property. captureAIGeneration is the typed door.
+console.log("\nAI spend");
+const gens = received.filter((e) => e.name === "$ai_generation");
+const unpriced = gens.find((e) => e.props?.$ai_model === "gpt-4.1-mini");
+const priced = gens.find((e) => e.props?.$ai_model === "claude-sonnet-4-5");
+const free = gens.find((e) => e.props?.$ai_model === "gpt-4.1-nano");
+check("a generation is captured under the reserved event name", gens.length === 3,
+      `saw ${gens.length}`);
+check("model and token counts are on the wire",
+      unpriced?.props?.$ai_input_tokens === 1200 && unpriced?.props?.$ai_output_tokens === 340,
+      JSON.stringify(unpriced?.props));
+check("latency, provider and trace ride along",
+      unpriced?.props?.$ai_latency_ms === 880 &&
+      unpriced?.props?.$ai_provider === "openai" &&
+      unpriced?.props?.$ai_trace_id === "trace-1");
+check("the caller's own properties survive", unpriced?.props?.feature === "summarise");
+check("a caller cannot forge $ai_model through props",
+      unpriced?.props?.$ai_model === "gpt-4.1-mini",
+      "props.$ai_model overrode the argument — the $ keys must be added AFTER sanitisation");
+
+// THE ASSERTION THIS METHOD EXISTS FOR. sdk_ai_overview branches on the KEY
+// BEING PRESENT (`props ? '$ai_cost_usd'`) and sdk_numeric() answers 0 for
+// anything non-numeric — so a null or a 0 here is read as an exact $0.00 that
+// counts as PRICED and never reaches cost_unknown. Server-side pricing only
+// happens when the key is ABSENT.
+check("an omitted cost is ABSENT from the payload — not 0, not null",
+      unpriced !== undefined && !("$ai_cost_usd" in (unpriced.props ?? {})),
+      `props.$ai_cost_usd = ${JSON.stringify(unpriced?.props?.$ai_cost_usd)} — server-side pricing is now skipped and this generation reads as free`);
+check("a cost the caller KNOWS is sent verbatim",
+      priced?.props?.$ai_cost_usd === 0.000105);
+check("a cost of exactly 0 the caller ASSERTED is sent (a cached call is free)",
+      free !== undefined && free.props?.$ai_cost_usd === 0,
+      "0 must survive — we must not invent a zero, but we must not discard one either");
+check("the error flag is sent when the caller knows it",
+      priced?.props?.$ai_is_error === true);
+check("a generation that did not fail carries no error claim",
+      !("$ai_is_error" in (unpriced?.props ?? {})));
 
 console.log("\nError detail");
 const err = byName("$error");

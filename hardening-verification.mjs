@@ -91,6 +91,17 @@ somar.capture("with_secrets", {
 somar.capture("vetoed", { should: "never arrive" });
 somar.capture("hook_explodes", { should: "never arrive" });
 somar.capture("annotated", { fine: true });
+// AI spend the SDK must refuse rather than record as free. Each of these would
+// reach the server as 0 tokens or a 0 cost — sdk_numeric() answers 0 for
+// anything non-numeric — and be counted as a PRICED $0.00 generation, so the
+// customer's AI spend under-reports with nothing anywhere saying so.
+somar.captureAIGeneration({ inputTokens: 1, outputTokens: 1 });          // no model
+somar.captureAIGeneration({ model: "   ", inputTokens: 1, outputTokens: 1 });
+somar.captureAIGeneration({ model: "gpt-4.1", inputTokens: Number.NaN, outputTokens: 1 });
+somar.captureAIGeneration({ model: "gpt-4.1", inputTokens: 1, outputTokens: -5 });
+somar.captureAIGeneration({ model: "gpt-4.1", inputTokens: "1200", outputTokens: 1 });
+// …and one that is fine, so "nothing arrived" cannot pass by accident.
+somar.captureAIGeneration({ model: "gpt-4.1", inputTokens: 1, outputTokens: 1 });
 window.document.getElementById("tempting").click();
 window.document.getElementById("signup")
   .dispatchEvent(new window.Event("submit", { bubbles: true }));
@@ -121,6 +132,20 @@ check("the hook sees ALREADY-MASKED data (masking is a floor, not a suggestion)"
       hookSawEmail === "[masked]",
       `hook saw ${JSON.stringify(hookSawEmail)}`);
 
+console.log("\nAI spend is refused rather than recorded as free");
+const gens = received.filter((e) => e.name === "$ai_generation");
+check("only the well-formed generation was sent", gens.length === 1,
+      `${gens.length} arrived: ${JSON.stringify(gens.map((e) => e.props?.$ai_model))}`);
+check("the one that was sent is the good one",
+      gens[0]?.props?.$ai_model === "gpt-4.1" &&
+      gens[0]?.props?.$ai_input_tokens === 1 && gens[0]?.props?.$ai_output_tokens === 1);
+check("no generation reached the wire with a zeroed token count",
+      !gens.some((e) => e.props?.$ai_input_tokens === 0 || e.props?.$ai_output_tokens === 0),
+      "a NaN or negative count was coerced to 0, which prices the call at $0.00");
+check("no generation reached the wire with a null cost",
+      !gens.some((e) => e.props?.$ai_cost_usd === null),
+      "sdk_ai_overview reads a null cost as an exact $0.00 and counts it as priced");
+
 console.log("\nAutocapture is opt-in");
 check("no click is captured without autocapture: true",
       !names.includes("$autocapture_click"),
@@ -137,6 +162,9 @@ try {
   somar.register({ weird: undefined });
   somar.capture(null);                      // wrong type entirely
   somar.setPersonProperties(null, null);
+  somar.captureAIGeneration();              // no argument at all
+  somar.captureAIGeneration(null);
+  somar.captureAIGeneration({ model: 42, inputTokens: {}, outputTokens: [] });
 } catch (e) { threw = e; }
 check("hostile calls never throw into the caller", threw === null,
       threw ? String(threw) : "");

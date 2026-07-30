@@ -67,6 +67,18 @@ interface InitOptions {
    *  Requires CompressionStream (evergreen browsers); silently off elsewhere,
    *  logged through `debug`. */
   session_replay?: boolean;
+  /** What percentage of sessions to record, 1–100. Default 100.
+   *
+   *  ⚠️ SAMPLED ON ITS OWN SALT, and that is the part that cannot be corrected
+   *  afterwards. Share a salt with flag bucketing and the sessions you record are
+   *  the same people the experiment put in its first arm — you would watch a
+   *  hundred recordings of an A/B test and never see the variant. See
+   *  `REPLAY_SALT` in `replay.ts`.
+   *
+   *  Recordings are the one stream that genuinely costs money — weight 2,500 in
+   *  the signals pool against 1 for an event — so this is the dial that decides
+   *  the bill. */
+  session_replay_sample_pct?: number;
   /** Log everything the SDK swallows. Off by default; the only channel
    *  through which the SDK reports its own failures. */
   debug?: boolean;
@@ -87,6 +99,37 @@ interface InitOptions {
   /** Fetch and render in-product surveys. Default true; a survey only ever
    *  appears if you created one and it targets this person. */
   surveys?: boolean;
+}
+
+/** One call to a model. `model`, `inputTokens` and `outputTokens` are what the
+ *  cost is computed from, so they are required; everything else is optional and
+ *  is omitted from the event when you omit it. */
+export interface AIGeneration {
+  /** The provider's model id, e.g. `"gpt-4.1-mini"`. This is the key every
+   *  number on the AI page is broken down by, and the key prices are looked up
+   *  under — send the id the provider named, not a display name. */
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  /** What this generation cost you, in USD. **Omit it and Somar prices the
+   *  generation itself** from the model and the token counts. Pass it only when
+   *  you know it — a figure off the provider's response or invoice. `0` is a
+   *  real answer (a cached or free-tier call) and is sent as `0`. */
+  costUsd?: number;
+  /** Wall-clock time of the call, in milliseconds. */
+  latencyMs?: number;
+  /** e.g. `"openai"`, `"anthropic"`. Optional: the model id already implies it,
+   *  and a wrong provider is worse than none. */
+  provider?: string;
+  /** Your own id for the chain/agent run this generation belongs to, so a
+   *  multi-call turn reads as one trace instead of five unrelated events. */
+  traceId?: string;
+  /** Whether the call failed. Omitted is read as `false` by the server, so pass
+   *  it when you know either way. */
+  isError?: boolean;
+  /** Your own properties — the feature, the prompt version, the tenant.
+   *  Sanitised like any `capture()` props: `$` keys are stripped. */
+  props?: Props;
 }
 
 interface FlagValue {
@@ -113,6 +156,15 @@ let optedOut = storageGet("opted_out") === "1";
 
 function readJSON(key: string): Props {
   try { return JSON.parse(storageGet(key) ?? "{}") as Props; } catch { return {}; }
+}
+
+/** A count or duration a server-side sum can trust: a finite, non-negative
+ *  number, or `undefined` for anything else — never a coerced 0. `NaN` is the
+ *  one that matters: `JSON.stringify(NaN)` is `null`, which `sdk_numeric()`
+ *  reads as **0**, so a NaN token count would arrive as a real zero rather than
+ *  as missing data. `undefined` lets the caller decide (drop, or omit the key). */
+function count(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function isDoNotTrack(): boolean {
@@ -238,6 +290,39 @@ function enqueue(name: string, props: Props = {}): void {
   queue.add(event);
 }
 
+// ── THE PERSON, AS THIS BROWSER LAST DESCRIBED THEM ─────────────────────────
+//
+// `setPersonProperties` enqueues a `$set` event and that is all it did: the
+// properties travelled to the WAREHOUSE and never to the flag call. So a cohort
+// could be stored and could never be evaluated, which is exactly why cohorts were
+// forbidden — "targeting that lies about who it targeted".
+//
+// Mirrored locally (and in storage, so it survives a reload) purely so `/flags`
+// can carry it. This is NOT a second source of truth about the person: the server
+// still learns them from the `$set` event, and nothing reads this except the flag
+// call.
+let personProps: Props = {};
+
+function loadPersonProps(): void {
+  const cached = storageGet("person_props");
+  if (!cached) return;
+  try {
+    const parsed = JSON.parse(cached) as Props;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) personProps = parsed;
+  } catch { /* a corrupt bag is no bag — nobody is targeted, which is the safe way */ }
+}
+
+function rememberPersonProps(props: Props, once: Props): void {
+  // `once` fills only what is missing, matching `$set_once`'s meaning — so the
+  // local mirror agrees with what the server will compute rather than being a
+  // second, simpler rule.
+  for (const [k, v] of Object.entries(once)) {
+    if (!(k in personProps)) personProps[k] = v;
+  }
+  Object.assign(personProps, props);
+  try { storageSet("person_props", JSON.stringify(personProps)); } catch { /* quota */ }
+}
+
 async function loadFlags(): Promise<void> {
   if (!config) return;
   const cached = storageGet("flags");
@@ -247,7 +332,24 @@ async function loadFlags(): Promise<void> {
   try {
     const url = `${config.host}/flags?api_key=${encodeURIComponent(config.apiKey)}` +
       `&distinct_id=${encodeURIComponent(distinctID())}`;
-    const res = await fetch(url);
+    // ── THE PROPERTIES TRAVEL, WHICH IS WHAT MAKES A COHORT HONEST ───────────
+    //
+    // POST when there is anything to say, GET when there is not. A property bag
+    // can outgrow a URL, and capture reads the body in preference to the query
+    // string for exactly that reason.
+    //
+    // ⚠️ STILL A GET WHEN THE BAG IS EMPTY, deliberately: a GET is cacheable and
+    // pre-flight-free, and the overwhelming majority of installs have no cohort.
+    // Making every flag call a POST to support a feature most customers do not
+    // use would put a CORS pre-flight on the render path for all of them.
+    const hasProps = Object.keys(personProps).length > 0;
+    const res = hasProps
+      ? await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(personProps),
+        })
+      : await fetch(url);
     if (res.ok) {
       const body = await res.json() as { flags?: Record<string, FlagValue> };
       flags = body.flags ?? {};
@@ -432,6 +534,10 @@ export const somar = {
     };
     queue = new EventQueue(config);
     if (optedOut) return;
+    // Hydrate before the first flag call, or a returning visitor's cohort is
+    // evaluated against an empty bag on the very load where the flag matters
+    // most — the first paint after they come back.
+    loadPersonProps();
     void loadFlags();
     if (options.autoErrors ?? true) hookErrors();
     if (config.autoPageviews && typeof window !== "undefined") {
@@ -451,7 +557,9 @@ export const somar = {
       if (options.autocapture === true) hookAutocapture();
       // Replay is a parallel pipeline: its chunks go to /replay, never the
       // events queue, so a fat recording can never delay a metric.
-      if (options.session_replay === true) startReplay(config);
+      if (options.session_replay === true) {
+        startReplay(config, options.session_replay_sample_pct ?? 100);
+      }
       if (options.webVitals !== false) hookWebVitals();
       if (options.networkCapture !== false) hookNetwork();
       hookScrollDepth();
@@ -473,7 +581,15 @@ export const somar = {
   /** Person profile properties: `props` overwrite ($set), `once` only fill
    *  keys the person does not already have ($set_once). */
   setPersonProperties(props: Props, once: Props = {}): void {
-    enqueue("$set", { $set: sanitiseProps(props), $set_once: sanitiseProps(once) });
+    const set = sanitiseProps(props);
+    const setOnce = sanitiseProps(once);
+    enqueue("$set", { $set: set, $set_once: setOnce });
+    // ⚠️ THE SANITISED VERSIONS, so the bag sent to `/flags` is the same bag the
+    // server will hold. Remembering the RAW arguments would let a `$`-prefixed
+    // key reach the flag call after `sanitiseProps` had stripped it from the
+    // event — and capture strips them again on arrival, so the two would simply
+    // disagree about who this person is.
+    rememberPersonProps(set, setOnce);
   },
 
   /** Record something the person did. */
@@ -528,6 +644,73 @@ export const somar = {
       refund_amount: Math.abs(amount),
       $revenue: -Math.abs(amount),
     });
+  },
+
+  /**
+   * One call to a model — what it cost, how fast it was, whether it failed.
+   *
+   * This exists for the same reason `captureRefund` does. `sdk_ai_overview`,
+   * `sdk_ai_cost` and the six `sdk.ai.*` rollup metrics have been live over
+   * `$ai_generation` events for months, and there was **no way to send one**:
+   * the `$` namespace is platform-only, so `capture("$ai_generation", …)` is
+   * refused by name and every `$ai_*` property a caller tried to pass was
+   * stripped with `"$ai_model" is a reserved Somar property and was dropped`.
+   * A reader with no writer reads "—" for everyone, forever.
+   *
+   * ⚠️ **`costUsd` IS OPTIONAL, AND OMITTING IT IS THE NORMAL CASE.** Leave it
+   * out and `sdk_ai_cost()` prices the generation from the model and the token
+   * counts, against prices that are data and can be corrected after the fact;
+   * an unknown model yields **null**, and the AI page reports it as
+   * `cost_unknown` — "£412 across 8,000 generations — 240 from 2 unpriced
+   * models excluded" — rather than a total it cannot back.
+   *
+   * So an unknown cost is **absent from the payload**, never `0` and never
+   * `null`. That is not tidiness. `sdk_ai_overview` branches on the KEY BEING
+   * PRESENT (`props ? '$ai_cost_usd'`), and `sdk_numeric()` answers **0** for
+   * anything non-numeric — so `$ai_cost_usd: null` is read as an exact $0.00
+   * that counts as PRICED, and never reaches `cost_unknown`. One wrong key and
+   * every generation is free, the honesty field says nothing is missing, and
+   * the customer's AI spend reads zero. A cost of exactly `0` you *passed* is
+   * kept, because you asserted it — a cached or free-tier call really is free.
+   */
+  captureAIGeneration(generation: AIGeneration): void {
+    const g = (generation ?? {}) as AIGeneration;
+    // Every figure on the AI page is keyed by model — the price lookup, the
+    // by_model breakdown, and the unpriced_models list that explains a gap.
+    // A generation with no model can never be priced and would enter that list
+    // as `""`, turning the one field that says "we could not price these" into
+    // a row nobody can act on. Say so once and send nothing, as capture() does
+    // for an empty name.
+    const model = typeof g.model === "string" ? g.model.trim() : "";
+    if (model === "") {
+      warnOnce("ai:model", "captureAIGeneration() needs a model id — nothing was sent. Pass the id your provider named, e.g. { model: \"gpt-4.1-mini\" }.");
+      return;
+    }
+    // Same reasoning one step along: the token counts ARE the cost when you do
+    // not send one. Garbage here would be priced as 0 tokens = $0.00 for a
+    // model we know, which is a confident wrong number rather than a gap.
+    const inputTokens = count(g.inputTokens);
+    const outputTokens = count(g.outputTokens);
+    if (inputTokens === undefined || outputTokens === undefined) {
+      warnOnce("ai:tokens", `captureAIGeneration({ model: "${model}" }) needs inputTokens and outputTokens as non-negative numbers — nothing was sent, because a generation costed from missing token counts would read as free.`);
+      return;
+    }
+    // Customer props first, then ours: the $ai_* keys are added AFTER
+    // sanitisation so a props key can never spoof one (contract §4).
+    const props: Props = {
+      ...sanitiseProps(g.props ?? {}),
+      $ai_model: model,
+      $ai_input_tokens: inputTokens,
+      $ai_output_tokens: outputTokens,
+    };
+    const latencyMs = count(g.latencyMs);
+    if (latencyMs !== undefined) props.$ai_latency_ms = latencyMs;
+    if (typeof g.provider === "string" && g.provider.trim() !== "") props.$ai_provider = g.provider.trim();
+    if (typeof g.traceId === "string" && g.traceId.trim() !== "") props.$ai_trace_id = g.traceId.trim();
+    if (typeof g.isError === "boolean") props.$ai_is_error = g.isError;
+    // The one property whose ABSENCE is meaningful — see the note above.
+    if (typeof g.costUsd === "number" && Number.isFinite(g.costUsd)) props.$ai_cost_usd = g.costUsd;
+    enqueue("$ai_generation", props);
   },
 
   setConsent(consent: Props): void { registerInternal({ $consent: consent, $opt_out: false }); },

@@ -44,6 +44,59 @@ const SESSION_CAP_BYTES = 5 * 1024 * 1024;
 // so an idle stop loses nothing a viewer wanted.
 const IDLE_STOP_MS = 5 * 60_000;
 
+// ── SAMPLING, AND THE SALT IS THE PART THAT CANNOT BE FIXED LATER ────────────
+//
+// Before this, `session_replay: true` recorded EVERY session. At 400 KB a
+// recording against an event's 150 bytes, recordings are the one stream that
+// genuinely costs money (weight 2,500 in the signals pool, against 1 for an
+// event), so "record everything" is a bill nobody agreed to and a wall the
+// customer hits with their whole pool intact.
+//
+// ⚠️ THE SALT MUST BE INDEPENDENT OF FLAG BUCKETING, AND THIS IS THE ONE
+// DECISION THAT CANNOT BE CORRECTED AFTERWARDS. Reuse `bucket(distinctID)` — or
+// anything the flag hash also computes — and the people you record are the same
+// people the experiment put in its first arm: inside a 10% rollout every
+// admitted user has bucket 0–9, so a replay sample keyed the same way records
+// only those users. You would watch a hundred sessions of an A/B test and never
+// once see the variant, and nothing would report it, because "all my recordings
+// look like the control" is not an error condition — it is a thing a person has
+// to notice.
+//
+// It cannot be fixed later because the recordings you already took are the ones
+// you have. A corrected salt changes who gets recorded from that day forward; it
+// does not give you the arm you never filmed.
+//
+// So the namespace is `somar-replay:` and it is prefixed, not appended: a suffix
+// shares its high-entropy start with the flag hash for short ids, and FNV-1a
+// mixes forward.
+const REPLAY_SALT = "somar-replay:";
+
+// ⚠️ PER SESSION, NOT PER PERSON, and that is a real trade rather than an
+// oversight. Per-person sampling is stable — the same 10% of users forever — so
+// you never see anybody else, and a customer debugging one specific user can
+// never be lucky. Per-session rotates, which is what makes a 10% sample actually
+// representative over a week. A session IS the unit a recording is.
+function replayBucket(sid: string): number {
+  let hash = 2166136261;                       // FNV-1a, byte-identical to
+  const text = REPLAY_SALT + sid;              // sdk-ingest/flags.ts's `bucket`
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % 100;
+}
+
+// ── A RECORDING TOO SHORT TO WATCH IS WORSE THAN NO RECORDING ───────────────
+// A bounce is three seconds of a page loading. Uploading it costs a recording's
+// worth of pool weight and produces something nobody can learn anything from,
+// and it BURIES the sessions that matter: a replay list where nine of ten rows
+// are two-second bounces is a list people stop opening.
+//
+// Enforced at STOP, not at start — you cannot know how long a session will be
+// when it begins. So the first chunks are held rather than sent, and discarded
+// entirely if the session never reaches the floor.
+const MIN_DURATION_MS = 5_000;
+
 type ReplayLine = Record<string, unknown>;
 
 interface RecorderState {
@@ -167,6 +220,29 @@ let sending = false;
 async function flushChunk(reason: string, config?: Config): Promise<void> {
   const cfg = config ?? activeConfig;
   if (!state || !cfg || sending || state.lines.length === 0) return;
+
+  // ── THE MINIMUM DURATION, ENFORCED HERE AND NOT AT START ──────────────────
+  // You cannot know how long a session will be when it begins, so the floor has
+  // to be checked at SEND time. A bounce — three seconds of a page loading —
+  // costs a full recording's pool weight (2,500x an event) and produces
+  // something nobody can learn from, while burying the sessions that matter: a
+  // replay list where nine rows in ten are two-second bounces is a list people
+  // stop opening.
+  //
+  // ⚠️ `seq === 0` GATES IT, NOT THE DURATION ALONE. Once a chunk has gone the
+  // session is established and every later chunk must follow it, floor or no
+  // floor — dropping chunk 3 of a long session because of a duration check would
+  // punch a hole in the middle of a recording that is already being watched. So
+  // this only ever refuses the FIRST chunk.
+  //
+  // The `unload` reason is deliberately NOT exempted. That is exactly the path a
+  // bounce takes — arrive, leave, pagehide — and exempting it would let through
+  // the only sessions this floor exists to stop.
+  if (state.seq === 0 && performance.now() - state.startedMs < MIN_DURATION_MS) {
+    debugLog(`replay: ${reason} chunk held — session is under ${MIN_DURATION_MS}ms`);
+    return;
+  }
+
   sending = true;
   const lines = state.lines;
   const hadSnapshot = state.hasSnapshotInChunk;
@@ -220,13 +296,35 @@ async function flushChunk(reason: string, config?: Config): Promise<void> {
 let activeConfig: Config | null = null;
 
 /** Wire the recorder up. Called from init() only when the customer passed
- *  `session_replay: true`. */
-export function startReplay(config: Config): void {
+ *  `session_replay: true`.
+ *
+ *  `samplePct` is 1–100 and defaults to 100, which is what every existing
+ *  caller gets — the option is additive, so nobody's recording silently stops
+ *  when they upgrade. Choosing a number is how they turn the cost down. */
+export function startReplay(config: Config, samplePct = 100): void {
   if (typeof CompressionStream === "undefined") {
     debugLog("session replay off: CompressionStream unsupported in this browser");
     return;
   }
   if (state) return;
+
+  // ── THE SAMPLE DECISION, ONCE PER SESSION ─────────────────────────────────
+  // Clamped rather than validated: a customer who typed 0 meant "off" and one
+  // who typed 500 meant "everything", and refusing to record over a typo is a
+  // worse outcome than honouring the obvious intent. 0 IS off — the only value
+  // that means "record nothing" — so it is not clamped up to 1.
+  const pct = Math.max(0, Math.min(100, Math.round(samplePct)));
+  if (pct <= 0) {
+    debugLog("session replay off: sample rate is 0");
+    return;
+  }
+  if (pct < 100 && replayBucket(sessionID()) >= pct) {
+    // Not an error and not a warning. Being outside the sample is the NORMAL
+    // case at 10%, and logging it as anything louder trains people to ignore
+    // the log.
+    debugLog(`session replay: this session is outside the ${pct}% sample`);
+    return;
+  }
   activeConfig = config;
   state = {
     lines: [],
