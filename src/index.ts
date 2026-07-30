@@ -24,7 +24,7 @@ import {
 } from "./internal";
 import { CONTRACT, maskProps, normaliseEventName, sanitiseProps, warnOnce } from "./contract";
 import { Survey, renderSurvey, matchesURL, responseProps } from "./surveys";
-import { startReplay } from "./replay";
+import { noteReplayEvent, startReplay } from "./replay";
 
 export { CONTRACT } from "./contract";
 export type { SomarEvent, Props } from "./internal";
@@ -33,6 +33,13 @@ export type { SomarEvent, Props } from "./internal";
 // DOM. Not public API; masking correctness is exactly the thing that must be
 // tested on the built artefact rather than the source.
 export { maskedSnapshot as __maskedSnapshot } from "./replay";
+// Two more replay seams, same reasoning: `__trimPrebuffer` is the pre-buffer's
+// TIME and SIZE bounds — a memory guarantee in a customer's page, so it is
+// asserted directly rather than inferred from an upload — and `__replayBuffer`
+// reads the buffer as it sits in memory, which is where the masked-before-
+// buffered property has to be checked. Not public API.
+export { trimPrebuffer as __trimPrebuffer, replayBufferLines as __replayBuffer } from "./replay";
+export type { PrebufferEntry as __PrebufferEntry } from "./replay";
 export type { Survey, SurveyQuestion } from "./surveys";
 
 // capture.trysomar.com is the Go capture service (somar-capture): ingest
@@ -79,6 +86,26 @@ interface InitOptions {
    *  the signals pool against 1 for an event — so this is the dial that decides
    *  the bill. */
   session_replay_sample_pct?: number;
+  /** Events that START a recording. Until one of them is captured the recorder
+   *  runs but uploads NOTHING; when one fires, the last 30 seconds go out
+   *  first — so an error recording contains what led to the error, instead of
+   *  starting at it.
+   *
+   *  `["$error"]` is the case this exists for. Any name you `capture()` works
+   *  too, normalised the way `capture()` normalises it.
+   *
+   *  ⚠️ **PRESENCE IS WHAT ARMS.** Omit the option and replay behaves exactly as
+   *  it always has (record and upload from the first chunk). Pass an EMPTY
+   *  array and nothing will ever be uploaded — that is a statement, not a
+   *  mistake, and the safe reading of a statement about cost is the cheap one.
+   *
+   *  ⚠️ **SAMPLING STILL APPLIES, AND GATES THIS.** An out-of-sample session
+   *  never records, so a trigger cannot lift the ceiling
+   *  `session_replay_sample_pct` set. "Record every session that errors" is
+   *  `session_replay_sample_pct: 100` plus a trigger — the cheapest honest
+   *  configuration there is, because a session that never fires it uploads
+   *  nothing at all. */
+  session_replay_trigger_events?: string[];
   /** Log everything the SDK swallows. Off by default; the only channel
    *  through which the SDK reports its own failures. */
   debug?: boolean;
@@ -288,6 +315,17 @@ function enqueue(name: string, props: Props = {}): void {
   }
 
   queue.add(event);
+
+  // ── AN EVENT MAY START A RECORDING ─────────────────────────────────────────
+  // AFTER queue.add, deliberately: an event `before_send` vetoed, or masking
+  // dropped, did not happen as far as Somar is concerned, and must not be the
+  // reason a recording of it exists. Every early return above is therefore also
+  // a return from here, which is the ordering that makes opt-out honest too — an
+  // opted-out person cannot be filmed by their own `$error`.
+  //
+  // Reads the ENQUEUED name (already normalised by capture()), so the trigger a
+  // customer configured is compared against the string that actually travelled.
+  noteReplayEvent(name);
 }
 
 // ── THE PERSON, AS THIS BROWSER LAST DESCRIBED THEM ─────────────────────────
@@ -558,7 +596,24 @@ export const somar = {
       // Replay is a parallel pipeline: its chunks go to /replay, never the
       // events queue, so a fat recording can never delay a metric.
       if (options.session_replay === true) {
-        startReplay(config, options.session_replay_sample_pct ?? 100);
+        // ⚠️ A NON-ARRAY IS A BUG AND IS SAID OUT LOUD, THEN TREATED AS ABSENT.
+        // `session_replay_trigger_events: "$error"` (the array forgotten) is the
+        // plausible typo, and the two wrong answers are both bad: arming off a
+        // malformed value silently disables every upload, while ignoring it
+        // silently records everything. So it warns through the one channel that
+        // speaks with `debug` OFF — the developer integrating sees it — and then
+        // falls back to the DOCUMENTED default of the option they got wrong,
+        // rather than to a behaviour nobody asked for.
+        const configured = options.session_replay_trigger_events;
+        if (configured !== undefined && !Array.isArray(configured)) {
+          warnOnce("replay:triggers",
+            `session_replay_trigger_events must be an array of event names — received ${typeof configured}, which was ignored. Recording is uploading from the start, as if no triggers were set. Pass e.g. session_replay_trigger_events: ["$error"].`);
+        }
+        startReplay(
+          config,
+          options.session_replay_sample_pct ?? 100,
+          Array.isArray(configured) ? configured : undefined,
+        );
       }
       if (options.webVitals !== false) hookWebVitals();
       if (options.networkCapture !== false) hookNetwork();

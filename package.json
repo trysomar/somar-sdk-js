@@ -24,11 +24,12 @@
     "check": "tsc --noEmit",
     "verify": "npm run build && node capture-verification.mjs",
     "verify:delivery": "node delivery-verification.mjs",
-    "test": "npm run check && npm run verify && npm run verify:delivery && npm run verify:hardening && npm run verify:surveys && npm run verify:replay",
+    "test": "npm run check && npm run verify && npm run verify:delivery && npm run verify:hardening && npm run verify:surveys && npm run verify:replay && npm run verify:replay-triggers",
     "verify:hardening": "node hardening-verification.mjs",
     "prepublishOnly": "npm test",
     "verify:surveys": "node survey-verification.mjs",
-    "verify:replay": "node replay-verification.mjs"
+    "verify:replay": "node replay-verification.mjs",
+    "verify:replay-triggers": "node replay-trigger-verification.mjs"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
