@@ -845,6 +845,42 @@ export const somar = {
     return value.variant ?? value.enabled;
   },
 
+  /**
+   * The flag's PAYLOAD — the "no deploy at all" delivery mode.
+   *
+   * ⚠️ THIS IS MODE B, AND `1.md` §1.3 CALLS IT THE SLEEPER. Copy, prices,
+   * ordering, images, thresholds and feature configuration can all live in the
+   * flag's per-variant payload, which means **hundreds of experiments with no
+   * release** — on mobile included, where a code variant otherwise waits on App
+   * Store review and can only ever reach users whose build already contains it.
+   *
+   *   const copy = somar.getFlagPayload("hero_copy")?.headline ?? DEFAULT;
+   *
+   * ⚠️ THE `?? DEFAULT` IS NOT OPTIONAL AND THE SIGNATURE MAKES YOU WRITE IT.
+   * This returns `undefined` before flags load, for an unknown key, and for a
+   * flag whose arm carries no payload — three different facts that all mean
+   * "use what you shipped". Returning `{}` would let `payload.headline` be
+   * `undefined` silently and render a blank heading, which is the failure mode
+   * a flag SDK must never have: a bad minute at Somar showing your customers an
+   * empty page.
+   *
+   * ⚠️ IT COUNTS AS AN EXPOSURE, exactly like `getFlag`. Reading the payload IS
+   * seeing the variant — that is the whole point of Mode B — so an experiment
+   * measured on payload alone would otherwise collect no exposures and report
+   * "not enough data" forever, which is the bug `$variant` was added to fix
+   * wearing different clothes.
+   */
+  getFlagPayload(key: string): Record<string, unknown> | undefined {
+    const value = this.getFlag(key);
+    if (!value || !value.enabled) return undefined;
+    const p = value.payload;
+    // A payload is an OBJECT or it is nothing. A string or an array would make
+    // `payload.headline` a runtime error rather than a missing value, and the
+    // caller's `??` could not save them.
+    if (p === null || typeof p !== "object" || Array.isArray(p)) return undefined;
+    return p as Record<string, unknown>;
+  },
+
   /** Runs (immediately if already loaded) once flag evaluation is ready. */
   onFlagsLoaded(callback: (flags: Record<string, FlagValue>) => void): void {
     if (flagsLoaded) callback(flags);
