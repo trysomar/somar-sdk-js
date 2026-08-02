@@ -136,6 +136,27 @@ check(exposures.some((e) => e.props?.$flag_key === "hero_copy"),
 check(exposures.some((e) => e.props?.$flag_key === "hero_copy" && e.props?.$variant === "bold"),
   "the exposure carries the ARM, which is what sdk_experiment_results reads");
 
+// ⚠️ AN EXPLICIT EXPOSURE IS IDEMPOTENT, OR IT IS A DENOMINATOR BUG. It exists
+// for the app that resolves its arm during hydration and renders the variant
+// several routes later — but the moment it double-counts beside a normal read,
+// every experiment that uses it under-reports its effect.
+somar.exposure("hero_copy");
+somar.exposure("hero_copy");
+await somar.flush();
+await new Promise((r) => setTimeout(r, 250));
+const heroExposures = received.filter(
+  (e) => e.name === "$feature_flag_called" && e.props?.$flag_key === "hero_copy");
+check(heroExposures.length === 1,
+  "an explicit exposure beside a read did not inflate the denominator");
+
+// An unknown key reports nothing — an exposure for a release that does not
+// exist can never join to a result.
+somar.exposure("never_heard_of_it");
+await somar.flush();
+await new Promise((r) => setTimeout(r, 250));
+check(!received.some((e) => e.props?.$flag_key === "never_heard_of_it"),
+  "an explicit exposure on an unknown key reported nothing");
+
 server.close();
 if (failures) { console.error(`\n✗ ${failures} failure(s)\n`); process.exit(1); }
 console.log("\n✓ Mode B: a payload is served, every absence is undefined, and reading it is an exposure\n");

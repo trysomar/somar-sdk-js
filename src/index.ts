@@ -832,6 +832,29 @@ export const somar = {
     return value;
   },
 
+  /** Report that this person SAW the variant, without reading its value.
+   *
+   *  ⚠️ CALL THIS WHERE THE SURFACE IS SHOWN, when that is far from where the
+   *  flag was read. An app that resolves its arm during hydration and renders
+   *  the variant several routes later otherwise has two honest options, and
+   *  both are bad: report at resolve time — counting people who never reached
+   *  the surface, which dilutes the effect and is the single most common way
+   *  an experimentation platform makes a real win look like a null result —
+   *  or re-read the flag at render purely for the side effect, which reads as
+   *  dead code and gets deleted by the next person tidying up.
+   *
+   *  Optional: every accessor already reports its own exposure. Idempotent per
+   *  key, because it goes through `getFlag` like everything else — calling it
+   *  beside a read is a no-op rather than a second exposure inflating the
+   *  experiment's denominator.
+   *
+   *  An unknown key reports NOTHING, the same rule every accessor follows:
+   *  an exposure for a release that does not exist can never join to a result.
+   */
+  exposure(key: string): void {
+    this.getFlag(key);
+  },
+
   isEnabled(key: string): boolean {
     return this.getFlag(key)?.enabled ?? false;
   },
